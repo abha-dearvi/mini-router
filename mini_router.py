@@ -140,8 +140,13 @@ def baca_logs(limit=200):
 def muat_aturan(config):
     if not config.get("inject_rules"):
         return None
-    jalur = pathlib.Path(config.get("rules_source", "")).expanduser()
-    if not jalur.exists():
+    # Prioritas 1: rules_source dari config (path lama Hermes).
+    # Prioritas 2: fallback ke rules.md di folder app (bundled, self-contained).
+    raw = (config.get("rules_source") or "").strip()
+    jalur = pathlib.Path(raw).expanduser() if raw else pathlib.Path()
+    if not jalur.is_file():
+        jalur = pathlib.Path(__file__).resolve().parent / "rules.md"
+    if not jalur.is_file():
         return None
     teks = jalur.read_text()
     awal = teks.find(config.get("rules_section", "## Isi aturan"))
