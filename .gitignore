@@ -1,0 +1,6 @@
+# konfigurasi asli (berisi key nyata) — jangan di-commit
+config.json
+# runtime state & log
+router-state.json
+proxy-log.jsonl
+*.log

@@ -1,0 +1,25 @@
+{
+  "port": 20130,
+  "bind": "127.0.0.1",
+  "inject_rules": false,
+  "weak_threshold": 88,
+  "rule_marker": "[[ADAPTER]]",
+  "providers": [
+    {
+      "name": "contoh-provider",
+      "apis": [
+        { "base_url": "https://api.contoh.com/v1", "api_key": "ISI_KEY_ASLI_DI_SINI", "auth_type": "bearer" },
+        { "base_url": "https://api.contoh.com/v1", "api_key": "ISI_KEY_KEDUA", "auth_type": "bearer" }
+      ],
+      "timeout_s": 60,
+      "retry_on": [429, 500, 502, 503, 504]
+    }
+  ],
+  "weak_models": [
+    "mercury-3",
+    "agnes-3.0-flash"
+  ],
+  "rules_source": "~/.hermes/skills/prompt-adapter/SKILL.md",
+  "rules_section": "## Isi aturan",
+  "rules_end_marker": "## Cara isi"
+}
