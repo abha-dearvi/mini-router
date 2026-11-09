@@ -552,13 +552,7 @@ tr:last-child td { border-bottom: none; }
     <div class="card">
       <div class="card-header">
         <h2 class="card-title">Tambah / Edit Provider</h2>
-        <p class="card-subtitle">Konfigurasikan endpoint provider upstream dan multi-key untuk round-robin.</p>
-      </div>
-
-      <div class="alert alert-warn" id="restartNote" style="display:none;">
-        <div>⚠️ <b>Perubahan tersimpan.</b> Restart service agar konfigurasi baru aktif:
-          <br><code style="font-family:'JetBrains Mono',monospace;font-size:12px;background:rgba(0,0,0,0.06);padding:2px 4px;border-radius:4px;">systemctl --user restart mini-router</code>
-        </div>
+        <p class="card-subtitle">Konfigurasikan endpoint provider upstream dan multi-key untuk round-robin (langsung aktif realtime tanpa restart).</p>
       </div>
 
       <div class="form-grid form-grid-2">
@@ -839,9 +833,8 @@ async function saveProvider() {
       method: 'POST',
       body: JSON.stringify({ name, timeout_s: timeout, apis, retry_on })
     });
-    document.getElementById('restartNote').style.display = 'block';
     await loadProviders();
-    toast('Provider ' + name + ' tersimpan!');
+    toast('✓ Provider ' + name + ' tersimpan & langsung aktif!');
     window.scrollTo({ top: document.getElementById('providersWrap').offsetTop - 80, behavior: 'smooth' });
   } catch(e) {
     toast('Gagal menyimpan: ' + e.message, false);
@@ -852,9 +845,8 @@ async function deleteProvider(name) {
   if (!confirm('Yakin ingin menghapus provider "' + name + '"?')) return;
   try {
     await api('/api/providers/' + encodeURIComponent(name), { method: 'DELETE' });
-    document.getElementById('restartNote').style.display = 'block';
     await loadProviders();
-    toast('Provider ' + name + ' telah dihapus');
+    toast('✓ Provider ' + name + ' dihapus (langsung aktif)');
   } catch(e) {
     toast('Gagal menghapus: ' + e.message, false);
   }
@@ -1142,8 +1134,9 @@ class Router(BaseHTTPRequestHandler):
             if not apis:
                 continue
             timeout = prov.get("timeout_s", 60)
-            # round-robin mulai dari posisi tersimpan
-            key = f"prov_{pidx}"
+            # round-robin mulai dari posisi tersimpan per nama provider (hot-reload friendly)
+            pname = prov.get("name", str(pidx))
+            key = f"prov_{pname}"
             pos = int(state.get("pointer", {}).get(key, 0)) % len(apis)
             for i in range(len(apis)):
                 api_idx = (pos + i) % len(apis)
@@ -1315,14 +1308,14 @@ class Router(BaseHTTPRequestHandler):
             try:
                 data = json.loads(body) if body else {}
                 simpan_provider(data)
-                self._kirim_json({"ok": True, "note": "restart service agar berlaku"})
+                self._kirim_json({"ok": True, "note": "aktif langsung (hot-reload)"})
             except Exception as e:
                 self._kirim_json({"error": str(e)}, 400)
 
     def _handle_api_delete_provider(self, nama):
         ok = hapus_provider(nama)
         if ok:
-            self._kirim_json({"ok": True, "note": "restart service agar berlaku"})
+            self._kirim_json({"ok": True, "note": "aktif langsung (hot-reload)"})
         else:
             self._kirim_json({"error": "provider tidak ditemukan"}, 404)
 

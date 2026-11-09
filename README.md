@@ -4,6 +4,7 @@ Router LLM ringan dan mandiri, OpenAI-compatible — menerima `/v1/chat/completi
 
 ## Kenapa ada
 
+- **Live Hot-Reload**: penambahan, pengubahan, atau penghapusan provider dan kunci API langsung aktif seketika (realtime) tanpa perlu restart server atau service.
 - **Round-robin per provider**: satu provider bisa punya banyak API key (mis. Agnes 4 API). Request dirotasi merata antar key untuk menghindari 429.
 - **Fallback**: kalau API balas 429/5xx/timeout, otomatis coba API lain di provider yang sama, lalu provider lain.
 - **Fungsi vansproxy**: setiap request dicatat ke log (`model diminta` vs `model yang benar-benar menjawab`), plus opsional menyuntik aturan sistem ke model yang dianggap lemah.
