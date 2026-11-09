@@ -4,3 +4,4 @@ config.json
 router-state.json
 proxy-log.jsonl
 *.log
+__pycache__/

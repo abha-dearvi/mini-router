@@ -29,254 +29,933 @@ UI_HTML = """<!DOCTYPE html>
 <html lang="id">
 <head>
 <meta charset="utf-8">
-<title>mini-router</title>
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>mini-router — Dashboard</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-* { box-sizing: border-box; }
-body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background: #f6f7f9; color: #111; }
-header { background: #111827; color: #fff; padding: 12px 16px; display: flex; align-items: center; gap: 12px; }
-header h1 { font-size: 16px; margin: 0; letter-spacing: 0.5px; }
-header .pill { background: #374151; padding: 2px 8px; border-radius: 99px; font-size: 12px; }
-nav { display: flex; background: #fff; border-bottom: 1px solid #e5e7eb; gap: 0; }
-nav a { padding: 12px 18px; text-decoration: none; color: #374151; font-weight: 500; font-size: 14px; border-bottom: 2px solid transparent; }
-nav a.active { color: #2563eb; border-bottom-color: #2563eb; }
-nav a:hover { background: #f3f4f6; }
-main { max-width: 900px; margin: 24px auto; padding: 0 16px; }
-section { display: none; background: #fff; border: 1px solid #e5e7eb; border-radius: 10px; padding: 20px; margin-bottom: 16px; }
-section.active { display: block; }
-h2 { font-size: 18px; margin-top: 0; color: #111827; }
-table { width: 100%; border-collapse: collapse; font-size: 14px; }
-th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #eef2f5; vertical-align: top; }
-th { color: #4b5563; font-weight: 600; white-space: nowrap; }
-tr:hover { background: #f9fafb; }
-.key-cell { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: #6b7280; word-break: break-all; max-width: 260px; }
-.badge { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 12px; font-weight: 600; }
-.badge-ok { background: #dcfce7; color: #166534; }
-.badge-bad { background: #fee2e2; color: #991b1b; }
-.form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 12px; }
-@media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } }
-input, select, textarea { width: 100%; padding: 8px 10px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 14px; }
-button { background: #2563eb; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-size: 14px; cursor: pointer; font-weight: 500; }
-button.secondary { background: #e5e7eb; color: #111827; }
-button:hover { opacity: 0.9; }
-button.danger { background: #b91c1c; color: #fff; }
-.label { font-size: 12px; color: #6b7280; margin-bottom: 4px; display: block; }
-pre { background: #f3f4f6; padding: 12px; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; overflow-x: auto; max-height: 400px; overflow-y: auto; }
-.alert { padding: 10px 12px; border-radius: 6px; margin-bottom: 12px; font-size: 13px; }
-.alert.warn { background: #fef3c7; color: #92400e; border: 1px solid #f59e0b; }
-.alert.ok { background: #d1fae5; color: #065f46; border: 1px solid #10b981; }
-.row-btns { display: flex; gap: 6px; }
-.api-row { background: #f9fafb; border: 1px solid #eef2f5; border-radius: 6px; padding: 10px 12px; margin-bottom: 8px; }
-.api-row h4 { margin: 0 0 8px 0; font-size: 14px; color: #111827; }
-.toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: #111827; color: #fff; padding: 10px 16px; border-radius: 6px; display: none; font-size: 13px; }
+:root {
+  --bg-page: #f8fafc;
+  --bg-card: #ffffff;
+  --bg-subtle: #f1f5f9;
+  --border: #e2e8f0;
+  --border-focus: #3b82f6;
+  --text-main: #0f172a;
+  --text-muted: #64748b;
+  --text-dim: #94a3b8;
+  --primary: #2563eb;
+  --primary-hover: #1d4ed8;
+  --success-bg: #ecfdf5;
+  --success-text: #059669;
+  --success-border: #a7f3d0;
+  --warn-bg: #fffbeb;
+  --warn-text: #d97706;
+  --warn-border: #fde68a;
+  --danger-bg: #fef2f2;
+  --danger-text: #dc2626;
+  --danger-border: #fecaca;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
+  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.07), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  background: var(--bg-page);
+  color: var(--text-main);
+  line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Header */
+header {
+  background: #0f172a;
+  color: #fff;
+  padding: 14px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #1e293b;
+}
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.brand-icon {
+  width: 28px;
+  height: 28px;
+  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 700;
+  font-size: 14px;
+  color: #fff;
+}
+.brand-name {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+.brand-badge {
+  font-size: 11px;
+  color: #94a3b8;
+  background: #1e293b;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+}
+
+.status-badge {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #1e293b;
+  color: #94a3b8;
+}
+.status-badge.online {
+  background: rgba(16, 185, 129, 0.15);
+  color: #34d399;
+  border: 1px solid rgba(16, 185, 129, 0.3);
+}
+.status-badge.offline {
+  background: rgba(239, 68, 68, 0.15);
+  color: #f87171;
+  border: 1px solid rgba(239, 68, 68, 0.3);
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* Nav */
+nav {
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  overflow-x: auto;
+  padding: 0 16px;
+  scrollbar-width: none;
+}
+nav::-webkit-scrollbar { display: none; }
+nav a {
+  padding: 14px 16px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-muted);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: all 0.15s ease;
+}
+nav a:hover {
+  color: var(--text-main);
+}
+nav a.active {
+  color: var(--primary);
+  border-bottom-color: var(--primary);
+}
+
+/* Layout */
+main {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 20px 16px 40px;
+  flex: 1;
+}
+
+.tab-content {
+  display: none;
+}
+.tab-content.active {
+  display: block;
+}
+
+/* Card */
+.card {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 20px;
+  margin-bottom: 20px;
+}
+.card-header {
+  margin-bottom: 18px;
+}
+.card-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text-main);
+  letter-spacing: -0.01em;
+}
+.card-subtitle {
+  font-size: 13px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Alerts */
+.alert {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 18px;
+  line-height: 1.4;
+}
+.alert-warn {
+  background: var(--warn-bg);
+  color: var(--warn-text);
+  border: 1px solid var(--warn-border);
+}
+
+/* Form */
+.form-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  margin-bottom: 16px;
+}
+@media (min-width: 640px) {
+  .form-grid-2 {
+    grid-template-columns: 2fr 1fr;
+  }
+}
+.form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.form-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.form-control {
+  width: 100%;
+  padding: 10px 12px;
+  font-family: inherit;
+  font-size: 14px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-main);
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.form-control:focus {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
+}
+
+/* API Items */
+.apis-container {
+  margin: 16px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.api-box {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 14px;
+}
+.api-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+.api-box-title {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+.api-box-fields {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+@media (min-width: 640px) {
+  .api-box-fields {
+    grid-template-columns: 2fr 110px 2fr;
+  }
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 15px;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  min-height: 40px;
+}
+.btn-primary {
+  background: var(--primary);
+  color: #fff;
+}
+.btn-primary:hover {
+  background: var(--primary-hover);
+}
+.btn-secondary {
+  background: #fff;
+  color: var(--text-main);
+  border-color: var(--border);
+}
+.btn-secondary:hover {
+  background: var(--bg-subtle);
+}
+.btn-danger {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+.btn-danger:hover {
+  background: #fee2e2;
+}
+.btn-icon-danger {
+  padding: 4px 8px;
+  font-size: 12px;
+  min-height: 28px;
+  background: transparent;
+  color: var(--danger-text);
+  border-radius: var(--radius-sm);
+}
+.btn-icon-danger:hover {
+  background: var(--danger-bg);
+}
+
+.actions-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+/* Providers List (Responsive Stack on Mobile, Table on Desktop) */
+.provider-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 16px;
+  margin-bottom: 12px;
+  background: #fff;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.provider-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.provider-name {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text-main);
+}
+.provider-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.provider-apis-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.api-pill-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-subtle);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.api-url {
+  font-family: 'JetBrains Mono', monospace;
+  color: var(--primary);
+  font-weight: 500;
+  word-break: break-all;
+}
+.api-key-masked {
+  font-family: 'JetBrains Mono', monospace;
+  color: var(--text-muted);
+  background: #fff;
+  padding: 2px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+}
+.tag-badge {
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+}
+.tag-bearer { background: #dbeafe; color: #1e40af; }
+.tag-apikey { background: #fef3c7; color: #92400e; }
+
+.provider-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+/* Desktop Table (hidden on mobile) */
+.desktop-table-wrap {
+  display: none;
+  overflow-x: auto;
+}
+@media (min-width: 768px) {
+  .mobile-cards-wrap { display: none; }
+  .desktop-table-wrap { display: block; }
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+th {
+  text-align: left;
+  padding: 10px 12px;
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-weight: 600;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+td {
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  vertical-align: middle;
+}
+tr:last-child td { border-bottom: none; }
+
+/* Log Console */
+.log-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.console-box {
+  background: #090d16;
+  color: #e2e8f0;
+  border-radius: var(--radius-md);
+  padding: 14px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 12px;
+  line-height: 1.6;
+  max-height: 480px;
+  overflow-y: auto;
+  border: 1px solid #1e293b;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+/* Toast */
+.toast {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 18px;
+  border-radius: var(--radius-md);
+  font-size: 13px;
+  font-weight: 500;
+  color: #fff;
+  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
+  z-index: 999;
+  display: none;
+  animation: fadeIn 0.2s ease;
+}
+@keyframes fadeIn {
+  from { opacity: 0; transform: translate(-50%, 10px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
 </style>
 </head>
 <body>
+
 <header>
-  <div style="font-weight:700;">mini-router</div>
-  <span class="pill" id="status">memeriksa…</span>
+  <div class="brand">
+    <div class="brand-icon">MR</div>
+    <div>
+      <div class="brand-name">mini-router</div>
+    </div>
+    <span class="brand-badge">:20130</span>
+  </div>
+  <div class="status-badge" id="statusBadge">
+    <span class="status-dot"></span>
+    <span id="statusText">memeriksa…</span>
+  </div>
 </header>
+
 <nav>
-  <a href="#providers" onclick="show('providers')">Provider</a>
-  <a href="#logs" onclick="show('logs')">Log</a>
-  <a href="#state" onclick="show('state')">State</a>
-  <a href="#health" onclick="show('health')">Health</a>
+  <a href="#providers" onclick="showTab('providers')" class="active">Provider</a>
+  <a href="#logs" onclick="showTab('logs')">Log Aktivitas</a>
+  <a href="#state" onclick="showTab('state')">State Router</a>
+  <a href="#health" onclick="showTab('health')">Status Server</a>
 </nav>
+
 <main>
-<section id="providers" class="active">
-  <h2>Provider</h2>
-  <div class="alert warn" id="restartNote" style="display:none;">Konfigurasi berubah. <b>Restart service</b> mini-router agar berlaku: <code>systemctl --user restart mini-router</code></div>
-  <div class="form-row">
-    <input id="pName" placeholder="Nama provider (mis. agnes)">
-    <input id="pTimeout" type="number" placeholder="Timeout detik" value="60">
-  </div>
-  <div class="label">API (bisa lebih dari satu — dipakai round-robin)</div>
-  <div id="apiList"></div>
-  <button type="button" onclick="addApiRow()">+ Tambah API</button>
-  <button type="button" onclick="saveProvider()" style="margin-top:12px;">Simpan provider</button>
-  <div id="providersTableWrap"></div>
-</section>
-<section id="logs">
-  <h2>Log permintaan</h2>
-  <div style="display:flex; gap:8px; align-items:center; margin-bottom:8px;">
-    <button onclick="loadLogs()">Muat ulang</button>
-    <span class="label" style="margin-left:auto;">Auto-refresh 5 detik</span>
-    <label style="display:flex;align-items:center;gap:4px;"><input type="checkbox" id="autoLogs" checked> aktif</label>
-  </div>
-  <pre id="logsPre">memuat…</pre>
-</section>
-<section id="state">
-  <h2>Router state</h2>
-  <pre id="statePre">memuat…</pre>
-</section>
-<section id="health">
-  <h2>Health</h2>
-  <pre id="healthPre">memuat…</pre>
-</section>
+  <!-- TAB PROVIDERS -->
+  <section id="providers" class="tab-content active">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Tambah / Edit Provider</h2>
+        <p class="card-subtitle">Konfigurasikan endpoint provider upstream dan multi-key untuk round-robin.</p>
+      </div>
+
+      <div class="alert alert-warn" id="restartNote" style="display:none;">
+        <div>⚠️ <b>Perubahan tersimpan.</b> Restart service agar konfigurasi baru aktif:
+          <br><code style="font-family:'JetBrains Mono',monospace;font-size:12px;background:rgba(0,0,0,0.06);padding:2px 4px;border-radius:4px;">systemctl --user restart mini-router</code>
+        </div>
+      </div>
+
+      <div class="form-grid form-grid-2">
+        <div class="form-group">
+          <label class="form-label" for="pName">Nama Provider</label>
+          <input type="text" id="pName" class="form-control" placeholder="misal: agnes, kenari, grok" autocomplete="off">
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="pTimeout">Timeout (Detik)</label>
+          <input type="number" id="pTimeout" class="form-control" value="60" min="5" max="300">
+        </div>
+      </div>
+
+      <div class="form-group" style="margin-top: 14px;">
+        <label class="form-label">Daftar Kunci / Endpoint API (Round-Robin)</label>
+        <div class="apis-container" id="apiList"></div>
+      </div>
+
+      <div class="actions-bar">
+        <button type="button" class="btn btn-secondary" onclick="addApiRow()">+ Tambah Kunci API</button>
+        <button type="button" class="btn btn-primary" onclick="saveProvider()">Simpan Konfigurasi</button>
+      </div>
+    </div>
+
+    <!-- DAFTAR PROVIDER TERSIMPAN -->
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Provider Terdaftar</h2>
+        <p class="card-subtitle">Semua upstream provider yang siap menerima request chat/completions.</p>
+      </div>
+      <div id="providersWrap">memuat data…</div>
+    </div>
+  </section>
+
+  <!-- TAB LOGS -->
+  <section id="logs" class="tab-content">
+    <div class="card">
+      <div class="log-toolbar">
+        <div>
+          <h2 class="card-title">Log Permintaan</h2>
+          <p class="card-subtitle">Memantau model yang diminta vs model yang benar-benar menjawab.</p>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);cursor:pointer;">
+            <input type="checkbox" id="autoLogs" checked onchange="autoLogs=this.checked"> Auto-refresh (5s)
+          </label>
+          <button class="btn btn-secondary" onclick="loadLogs()">Segarkan</button>
+        </div>
+      </div>
+      <div class="console-box" id="logsPre">memuat log…</div>
+    </div>
+  </section>
+
+  <!-- TAB STATE -->
+  <section id="state" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Status State Internal</h2>
+        <p class="card-subtitle">Posisi pointer round-robin per provider dan model respons terakhir.</p>
+      </div>
+      <div class="console-box" id="statePre">memuat state…</div>
+    </div>
+  </section>
+
+  <!-- TAB HEALTH -->
+  <section id="health" class="tab-content">
+    <div class="card">
+      <div class="card-header">
+        <h2 class="card-title">Status Health Endpoint</h2>
+        <p class="card-subtitle">Verifikasi langsung kesiapan service mini-router.</p>
+      </div>
+      <div class="console-box" id="healthPre">memuat health…</div>
+    </div>
+  </section>
 </main>
+
 <div class="toast" id="toast"></div>
+
 <script>
-const BASE = '';
 let autoLogs = true;
-function show(id){
-  document.querySelectorAll('section').forEach(s=>s.classList.remove('active'));
-  document.querySelectorAll('nav a').forEach(a=>a.classList.remove('active'));
-  document.getElementById(id).classList.add('active');
-  document.querySelector('nav a[href="#'+id+'"]').classList.add('active');
+
+function showTab(id) {
+  document.querySelectorAll('.tab-content').forEach(s => s.classList.remove('active'));
+  document.querySelectorAll('nav a').forEach(a => a.classList.remove('active'));
+  const target = document.getElementById(id);
+  if (target) target.classList.add('active');
+  const navItem = document.querySelector('nav a[href="#' + id + '"]');
+  if (navItem) navItem.classList.add('active');
 }
-function toast(msg, ok){
+
+function toast(msg, isOk = true) {
   const t = document.getElementById('toast');
   t.textContent = msg;
-  t.style.background = ok ? '#065f46' : '#991b1b';
+  t.style.background = isOk ? '#0f172a' : '#991b1b';
   t.style.display = 'block';
-  setTimeout(()=>t.style.display='none', 2500);
+  setTimeout(() => { t.style.display = 'none'; }, 2500);
 }
-async function api(path, opts={}){
+
+async function api(path, opts = {}) {
   const h = { 'Content-Type': 'application/json', ...opts.headers };
   const r = await fetch(path, { ...opts, headers: h });
   const txt = await r.text();
-  let data; try { data = txt ? JSON.parse(txt) : {}; } catch(e){ data = { _raw: txt }; }
-  if (!r.ok) throw new Error(data.error || data._raw || `HTTP ${r.status}`);
+  let data;
+  try { data = txt ? JSON.parse(txt) : {}; } catch(e) { data = { _raw: txt }; }
+  if (!r.ok) throw new Error(data.error || data._raw || ('HTTP ' + r.status));
   return data;
 }
-function maskKey(k){
-  if (!k) return '';
-  return k.slice(0,4) + '••••••••' + k.slice(-4);
+
+function maskKey(k) {
+  if (!k) return '(tanpa key)';
+  if (k.length <= 8) return '••••••••';
+  return k.slice(0, 4) + '••••••••' + k.slice(-4);
 }
-async function loadProviders(){
-  const data = await api('/api/providers');
-  const wrap = document.getElementById('providersTableWrap');
-  wrap.innerHTML = '';
-  if (!data.providers || data.providers.length===0){
-    wrap.innerHTML = '<div style="color:#6b7280;">Belum ada provider.</div>';
-    return;
-  }
-  let html = '<table><thead><tr><th style="width:22%">Nama</th><th>API</th><th style="width:14%">Timeout</th><th style="width:16%">Retry on</th><th style="width:16%">Aksi</th></tr></thead><tbody>';
-  for (const p of data.providers){
-    html += '<tr>';
-    html += '<td><b>'+escapeHtml(p.name)+'</b></td>';
-    html += '<td>';
-    if (p.apis && p.apis.length){
-      for (const a of p.apis){
-        html += '<div class="api-row"><div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap;">';
-        html += '<span style="font-family:monospace;font-size:12px;color:#2563eb;">'+escapeHtml(a.base_url||'')+'</span>';
-        html += '<span class="badge '+(a.auth_type==='bearer'?'badge-ok':'badge-bad')+'">'+(a.auth_type||'-')+'</span>';
-        html += '<span class="key-cell">'+maskKey(a.api_key)+'</span>';
-        html += '</div></div>';
-      }
-    } else { html += '<span style="color:#9ca3af;">belum ada API</span>'; }
-    html += '</td>';
-    html += '<td>'+(p.timeout_s||60)+' dtk</td>';
-    html += '<td>'+(p.retry_on&&p.retry_on.length? p.retry_on.join(','):'-')+'</td>';
-    html += '<td><div class="row-btns"><button class="secondary" onclick="editProvider('+JSON.stringify(p).replace(/"/g,'&quot;')+')">Ubah</button><button class="danger" onclick="deleteProvider('+JSON.stringify(p.name).replace(/"/g,'&quot;')+')">Hapus</button></div></td>';
-    html += '</tr>';
-  }
-  html += '</tbody></table>';
-  wrap.innerHTML = html;
+
+function escapeHtml(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
 }
-async function loadLogs(){
-  try {
-    const data = await api('/api/logs');
-    const pre = document.getElementById('logsPre');
-    if (!data.logs || data.logs.length===0){ pre.textContent = '(belum ada log)'; return; }
-    const rows = data.logs.map(l => {
-      const t = new Date(l.ts*1000).toLocaleString('id-ID');
-      return `[${t}] ${l.status} diminta=${l.diminta} jawab=${l.jawab} provider=${l.provider||'-'} api=${l.api_index===undefined?'-':l.api_index} byte=${l.byte} ${l.disuntik?'[injeksi aturan]':''}`;
-    }).join('\\n');
-    pre.textContent = rows;
-    pre.scrollTop = pre.scrollHeight;
-  } catch(e){
-    document.getElementById('logsPre').textContent = 'Gagal memuat log: '+e.message;
-  }
-}
-async function loadState(){
-  try {
-    const data = await api('/api/state');
-    document.getElementById('statePre').textContent = JSON.stringify(data, null, 2);
-  } catch(e){ document.getElementById('statePre').textContent = 'Gagal: '+e.message; }
-}
-async function loadHealth(){
-  try {
-    const data = await api('/router/health');
-    document.getElementById('healthPre').textContent = JSON.stringify(data, null, 2);
-  } catch(e){
-    try {
-      const r = await fetch('/router/health');
-      document.getElementById('healthPre').textContent = r.ok ? 'ok (HTTP 200)' : 'HTTP '+r.status;
-    } catch(e2){ document.getElementById('healthPre').textContent = 'Gagal: '+e2.message; }
-  }
-}
-function addApiRow(){
+
+function addApiRow(val = {}) {
   const box = document.getElementById('apiList');
+  const count = box.children.length + 1;
   const div = document.createElement('div');
-  div.className = 'api-row';
-  div.innerHTML = '<h4>API</h4>' +
-    '<input type="text" placeholder="base_url (mis. https://api.agnes.example/v1)">' +
-    '<select><option>bearer</option><option>apikey</option></select>' +
-    '<input type="password" placeholder="api_key">' +
-    '<button type="button" class="danger" onclick="this.parentElement.remove()">×</button>';
+  div.className = 'api-box';
+  div.innerHTML = `
+    <div class="api-box-header">
+      <span class="api-box-title">Endpoint / Kunci #${count}</span>
+      <button type="button" class="btn btn-icon-danger" onclick="this.closest('.api-box').remove()">Hapus</button>
+    </div>
+    <div class="api-box-fields">
+      <input type="text" class="form-control" placeholder="Base URL (mis. https://api.agnes.example/v1)" value="${escapeHtml(val.base_url || '')}">
+      <select class="form-control">
+        <option value="bearer" ${val.auth_type === 'bearer' ? 'selected' : ''}>Bearer</option>
+        <option value="apikey" ${val.auth_type === 'apikey' ? 'selected' : ''}>X-API-Key</option>
+      </select>
+      <input type="password" class="form-control" placeholder="API Key" value="${escapeHtml(val.api_key || '')}">
+    </div>
+  `;
   box.appendChild(div);
 }
-function getFormApiRows(){
+
+function getFormApiRows() {
   const rows = [];
   const box = document.getElementById('apiList');
-  for (const el of box.querySelectorAll('.api-row')){
+  for (const el of box.querySelectorAll('.api-box')) {
     const inputs = el.querySelectorAll('input, select');
-    rows.push({ base_url: inputs[0].value, auth_type: inputs[1].value, api_key: inputs[2].value });
+    const base_url = inputs[0].value.trim();
+    const auth_type = inputs[1].value;
+    const api_key = inputs[2].value.trim();
+    if (base_url) {
+      rows.push({ base_url, auth_type, api_key });
+    }
   }
-  return rows.filter(r => r.base_url);
+  return rows;
 }
-async function saveProvider(){
+
+async function loadProviders() {
+  const wrap = document.getElementById('providersWrap');
+  try {
+    const data = await api('/api/providers');
+    const list = data.providers || [];
+    if (list.length === 0) {
+      wrap.innerHTML = '<div style="color:var(--text-muted);font-size:14px;padding:10px 0;">Belum ada provider terdaftar. Silakan tambahkan di form atas.</div>';
+      return;
+    }
+
+    // Render mobile cards
+    let mHtml = '<div class="mobile-cards-wrap">';
+    for (const p of list) {
+      mHtml += `
+        <div class="provider-card">
+          <div class="provider-header">
+            <span class="provider-name">${escapeHtml(p.name)}</span>
+            <div class="provider-meta">
+              <span>⏱ ${p.timeout_s || 60}s</span>
+              <span>•</span>
+              <span>Retry: ${(p.retry_on || []).join(', ')}</span>
+            </div>
+          </div>
+          <div class="provider-apis-list">
+      `;
+      for (const a of (p.apis || [])) {
+        mHtml += `
+          <div class="api-pill-item">
+            <span class="tag-badge ${a.auth_type === 'bearer' ? 'tag-bearer' : 'tag-apikey'}">${escapeHtml(a.auth_type || 'bearer')}</span>
+            <span class="api-url">${escapeHtml(a.base_url || '')}</span>
+            <span class="api-key-masked">${maskKey(a.api_key)}</span>
+          </div>
+        `;
+      }
+      mHtml += `
+          </div>
+          <div class="provider-actions">
+            <button class="btn btn-secondary" style="flex:1" onclick="editProvider('${escapeHtml(p.name)}')">Ubah</button>
+            <button class="btn btn-danger" onclick="deleteProvider('${escapeHtml(p.name)}')">Hapus</button>
+          </div>
+        </div>
+      `;
+    }
+    mHtml += '</div>';
+
+    // Render desktop table
+    let dHtml = `
+      <div class="desktop-table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:18%">Nama Provider</th>
+              <th>Daftar API (Round-Robin)</th>
+              <th style="width:12%">Timeout</th>
+              <th style="width:16%">Retry Codes</th>
+              <th style="width:140px;text-align:right;">Aksi</th>
+            </tr>
+          </thead>
+          <tbody>
+    `;
+    for (const p of list) {
+      dHtml += `
+        <tr>
+          <td><b style="font-size:14px;">${escapeHtml(p.name)}</b></td>
+          <td>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+      `;
+      for (const a of (p.apis || [])) {
+        dHtml += `
+          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+            <span class="tag-badge ${a.auth_type === 'bearer' ? 'tag-bearer' : 'tag-apikey'}">${escapeHtml(a.auth_type || 'bearer')}</span>
+            <span style="font-family:'JetBrains Mono',monospace;color:var(--primary);">${escapeHtml(a.base_url || '')}</span>
+            <span class="api-key-masked">${maskKey(a.api_key)}</span>
+          </div>
+        `;
+      }
+      dHtml += `
+            </div>
+          </td>
+          <td>${p.timeout_s || 60} dtk</td>
+          <td><span style="font-size:12px;color:var(--text-muted);">${(p.retry_on || []).join(', ')}</span></td>
+          <td style="text-align:right;">
+            <div style="display:inline-flex;gap:6px;">
+              <button class="btn btn-secondary" style="padding:4px 10px;min-height:30px;font-size:12px;" onclick="editProvider('${escapeHtml(p.name)}')">Ubah</button>
+              <button class="btn btn-danger" style="padding:4px 10px;min-height:30px;font-size:12px;" onclick="deleteProvider('${escapeHtml(p.name)}')">Hapus</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }
+    dHtml += `
+          </tbody>
+        </table>
+      </div>
+    `;
+
+    wrap.innerHTML = mHtml + dHtml;
+  } catch(e) {
+    wrap.innerHTML = `<div style="color:var(--danger-text);font-size:13px;">Gagal memuat provider: ${escapeHtml(e.message)}</div>`;
+  }
+}
+
+async function saveProvider() {
   const name = document.getElementById('pName').value.trim();
-  const timeout = parseInt(document.getElementById('pTimeout').value || '60');
+  const timeout = parseInt(document.getElementById('pTimeout').value || '60', 10);
   const apis = getFormApiRows();
-  if (!name || !apis.length){ toast('Nama dan minimal 1 API wajib diisi', false); return; }
-  const retry_on = [429,500,502,503,504];
-  try {
-    await api('/api/providers', { method:'POST', body: JSON.stringify({name, timeout_s: timeout, apis, retry_on}) });
-    document.getElementById('restartNote').style.display = 'block';
-    loadProviders();
-    toast('Provider disimpan (butuh restart service)', true);
-  } catch(e){ toast('Gagal: '+e.message, false); }
-}
-async function deleteProvider(name){
-  if (!confirm('Hapus provider '+name+'?')) return;
-  try {
-    await api('/api/providers/'+encodeURIComponent(name), { method:'DELETE' });
-    document.getElementById('restartNote').style.display = 'block';
-    loadProviders();
-    toast('Provider dihapus', true);
-  } catch(e){ toast('Gagal: '+e.message, false); }
-}
-function editProvider(p){
-  document.getElementById('pName').value = p.name;
-  document.getElementById('pTimeout').value = p.timeout_s||60;
-  const box = document.getElementById('apiList');
-  box.innerHTML = '';
-  for (const a of (p.apis||[])){
-    addApiRow();
-    const last = box.lastElementChild;
-    const inputs = last.querySelectorAll('input, select');
-    inputs[0].value = a.base_url||'';
-    inputs[1].value = a.auth_type||'bearer';
-    inputs[2].value = a.api_key||'';
+
+  if (!name) {
+    toast('Nama provider wajib diisi!', false);
+    document.getElementById('pName').focus();
+    return;
   }
-  window.scrollTo({top:0, behavior:'smooth'});
+  if (!apis.length) {
+    toast('Tambahkan minimal 1 endpoint API!', false);
+    return;
+  }
+
+  const retry_on = [429, 500, 502, 503, 504];
+  try {
+    await api('/api/providers', {
+      method: 'POST',
+      body: JSON.stringify({ name, timeout_s: timeout, apis, retry_on })
+    });
+    document.getElementById('restartNote').style.display = 'block';
+    await loadProviders();
+    toast('Provider ' + name + ' tersimpan!');
+    window.scrollTo({ top: document.getElementById('providersWrap').offsetTop - 80, behavior: 'smooth' });
+  } catch(e) {
+    toast('Gagal menyimpan: ' + e.message, false);
+  }
 }
-function escapeHtml(s){ return String(s||'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":"&#39;"}[c])); }
-// init
-(async()=>{
+
+async function deleteProvider(name) {
+  if (!confirm('Yakin ingin menghapus provider "' + name + '"?')) return;
+  try {
+    await api('/api/providers/' + encodeURIComponent(name), { method: 'DELETE' });
+    document.getElementById('restartNote').style.display = 'block';
+    await loadProviders();
+    toast('Provider ' + name + ' telah dihapus');
+  } catch(e) {
+    toast('Gagal menghapus: ' + e.message, false);
+  }
+}
+
+async function editProvider(name) {
+  try {
+    const data = await api('/api/providers');
+    const p = (data.providers || []).find(x => x.name === name);
+    if (!p) return;
+
+    document.getElementById('pName').value = p.name;
+    document.getElementById('pTimeout').value = p.timeout_s || 60;
+    const box = document.getElementById('apiList');
+    box.innerHTML = '';
+    for (const a of (p.apis || [])) {
+      addApiRow(a);
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    toast('Silakan edit data ' + name);
+  } catch(e) {
+    toast('Gagal mengambil data provider', false);
+  }
+}
+
+async function loadLogs() {
+  const pre = document.getElementById('logsPre');
+  try {
+    const data = await api('/api/logs');
+    const logs = data.logs || [];
+    if (!logs.length) {
+      pre.textContent = '(Belum ada riwayat permintaan)';
+      return;
+    }
+    const lines = logs.map(l => {
+      const d = new Date(l.ts * 1000);
+      const timeStr = d.toLocaleTimeString('id-ID', { hour12: false });
+      const statusColor = l.status === 200 ? '✓' : '✗';
+      const inj = l.disuntik ? ' [adapter-injected]' : '';
+      return `[${timeStr}] ${statusColor} HTTP ${l.status} | model: "${l.diminta || '-'}" -> "${l.jawab || '-'}" | prov: ${l.provider || '-'} (api #${l.api_index !== undefined ? l.api_index : '-'}) | ${l.byte || 0} bytes${inj}`;
+    }).reverse().join('\\n');
+    pre.textContent = lines;
+  } catch(e) {
+    pre.textContent = 'Gagal memuat log: ' + e.message;
+  }
+}
+
+async function loadState() {
+  const pre = document.getElementById('statePre');
+  try {
+    const data = await api('/api/state');
+    pre.textContent = JSON.stringify(data, null, 2);
+  } catch(e) {
+    pre.textContent = 'Gagal memuat state: ' + e.message;
+  }
+}
+
+async function loadHealth() {
+  const pre = document.getElementById('healthPre');
+  try {
+    const res = await fetch('/router/health');
+    const txt = await res.text();
+    pre.textContent = `Status: HTTP ${res.status}\\nBody: ${txt}\\nTimestamp: ${new Date().toISOString()}`;
+  } catch(e) {
+    pre.textContent = 'Gagal terhubung ke /router/health: ' + e.message;
+  }
+}
+
+async function checkServerHealth() {
+  const badge = document.getElementById('statusBadge');
+  const text = document.getElementById('statusText');
+  try {
+    const r = await fetch('/api/health');
+    if (r.ok) {
+      badge.className = 'status-badge online';
+      text.textContent = 'online';
+    } else {
+      badge.className = 'status-badge offline';
+      text.textContent = 'error ' + r.status;
+    }
+  } catch(e) {
+    badge.className = 'status-badge offline';
+    text.textContent = 'offline';
+  }
+}
+
+// Inisialisasi awal
+(async () => {
+  addApiRow(); // default 1 row
+  await checkServerHealth();
   await loadProviders();
-  await loadHealth();
+  await loadLogs();
   await loadState();
-  const res = await fetch('/api/health');
-  document.getElementById('status').textContent = res.ok ? 'hidup' : 'mati';
-  document.getElementById('status').className = 'pill '+(res.ok?'badge-ok':'badge-bad');
-  setInterval(()=>{
-    if (autoLogs) loadLogs();
-    loadHealth();
+  await loadHealth();
+
+  setInterval(() => {
+    checkServerHealth();
+    if (autoLogs && document.getElementById('logs').classList.contains('active')) {
+      loadLogs();
+    }
   }, 5000);
-  loadLogs();
 })();
 </script>
 </body>
