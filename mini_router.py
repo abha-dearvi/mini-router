@@ -3,11 +3,11 @@
 
 Fitur:
   - Endpoint OpenAI-compatible: POST /v1/chat/completions, GET /v1/models
-  - Setiap provider boleh punya lebih dari 1 API, dipakai lewat round-robin
-  - Fallback: kalau API gagal (429/5xx/timeout), coba API lain di provider yang sama,
-    baru provider lain
-  - Catat model diminta vs model yang benar-benar menjawab (mirip vansproxy)
-  - Optional: suntik aturan sistem ke model yang dianggap lemah
+  - Model routes: alias -> {provider, upstream_model}
+  - Import models: tarik /v1/models dari upstream, pilih mana yang mau diekspos
+  - Round-robin multi-key per provider + fallback antar provider
+  - /v1/models expose alias yang terdaftar
+  - Optional: suntik aturan sistem ke model lemah
 """
 
 import http.client
@@ -16,946 +16,113 @@ import pathlib
 import re
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import urlparse, unquote
 
 CONFIG_PATH = pathlib.Path(__file__).resolve().parent / "config.json"
-LOG_PATH = pathlib.Path(__file__).resolve().parent / "proxy-log.jsonl"
-STATE_PATH = pathlib.Path(__file__).resolve().parent / "router-state.json"
+LOG_PATH    = pathlib.Path(__file__).resolve().parent / "proxy-log.jsonl"
+STATE_PATH  = pathlib.Path(__file__).resolve().parent / "router-state.json"
 
 MODEL_RE = re.compile(rb'"model"\s*:\s*"([^"]+)"')
 
-# ---------- UI ----------
-UI_HTML = """<!DOCTYPE html>
-<html lang="id">
-<head>
-<meta charset="utf-8">
-<title>mini-router — Dashboard</title>
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
-<style>
-:root {
-  --bg-page: #f8fafc;
-  --bg-card: #ffffff;
-  --bg-subtle: #f1f5f9;
-  --border: #e2e8f0;
-  --border-focus: #3b82f6;
-  --text-main: #0f172a;
-  --text-muted: #64748b;
-  --text-dim: #94a3b8;
-  --primary: #2563eb;
-  --primary-hover: #1d4ed8;
-  --success-bg: #ecfdf5;
-  --success-text: #059669;
-  --success-border: #a7f3d0;
-  --warn-bg: #fffbeb;
-  --warn-text: #d97706;
-  --warn-border: #fde68a;
-  --danger-bg: #fef2f2;
-  --danger-text: #dc2626;
-  --danger-border: #fecaca;
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.07), 0 2px 4px -2px rgba(0, 0, 0, 0.05);
-}
+# ---------------------------------------------------------------------------
+# Config helpers
+# ---------------------------------------------------------------------------
 
-* { box-sizing: border-box; margin: 0; padding: 0; }
-body {
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  background: var(--bg-page);
-  color: var(--text-main);
-  line-height: 1.5;
-  -webkit-font-smoothing: antialiased;
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-}
-
-/* Header */
-header {
-  background: #0f172a;
-  color: #fff;
-  padding: 14px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  border-bottom: 1px solid #1e293b;
-}
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-}
-.brand-icon {
-  width: 28px;
-  height: 28px;
-  background: linear-gradient(135deg, #3b82f6, #1d4ed8);
-  border-radius: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-weight: 700;
-  font-size: 14px;
-  color: #fff;
-}
-.brand-name {
-  font-size: 16px;
-  font-weight: 700;
-  letter-spacing: -0.01em;
-}
-.brand-badge {
-  font-size: 11px;
-  color: #94a3b8;
-  background: #1e293b;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-family: 'JetBrains Mono', monospace;
-}
-
-.status-badge {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  font-weight: 600;
-  background: #1e293b;
-  color: #94a3b8;
-}
-.status-badge.online {
-  background: rgba(16, 185, 129, 0.15);
-  color: #34d399;
-  border: 1px solid rgba(16, 185, 129, 0.3);
-}
-.status-badge.offline {
-  background: rgba(239, 68, 68, 0.15);
-  color: #f87171;
-  border: 1px solid rgba(239, 68, 68, 0.3);
-}
-.status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: currentColor;
-}
-
-/* Nav */
-nav {
-  background: var(--bg-card);
-  border-bottom: 1px solid var(--border);
-  display: flex;
-  overflow-x: auto;
-  padding: 0 16px;
-  scrollbar-width: none;
-}
-nav::-webkit-scrollbar { display: none; }
-nav a {
-  padding: 14px 16px;
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--text-muted);
-  text-decoration: none;
-  border-bottom: 2px solid transparent;
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  transition: all 0.15s ease;
-}
-nav a:hover {
-  color: var(--text-main);
-}
-nav a.active {
-  color: var(--primary);
-  border-bottom-color: var(--primary);
-}
-
-/* Layout */
-main {
-  width: 100%;
-  max-width: 960px;
-  margin: 0 auto;
-  padding: 20px 16px 40px;
-  flex: 1;
-}
-
-.tab-content {
-  display: none;
-}
-.tab-content.active {
-  display: block;
-}
-
-/* Card */
-.card {
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-sm);
-  padding: 20px;
-  margin-bottom: 20px;
-}
-.card-header {
-  margin-bottom: 18px;
-}
-.card-title {
-  font-size: 18px;
-  font-weight: 700;
-  color: var(--text-main);
-  letter-spacing: -0.01em;
-}
-.card-subtitle {
-  font-size: 13px;
-  color: var(--text-muted);
-  margin-top: 2px;
-}
-
-/* Alerts */
-.alert {
-  padding: 12px 14px;
-  border-radius: var(--radius-md);
-  font-size: 13px;
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  margin-bottom: 18px;
-  line-height: 1.4;
-}
-.alert-warn {
-  background: var(--warn-bg);
-  color: var(--warn-text);
-  border: 1px solid var(--warn-border);
-}
-
-/* Form */
-.form-grid {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 14px;
-  margin-bottom: 16px;
-}
-@media (min-width: 640px) {
-  .form-grid-2 {
-    grid-template-columns: 2fr 1fr;
-  }
-}
-.form-group {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.form-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-main);
-}
-.form-control {
-  width: 100%;
-  padding: 10px 12px;
-  font-family: inherit;
-  font-size: 14px;
-  background: #fff;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  color: var(--text-main);
-  transition: border-color 0.15s, box-shadow 0.15s;
-}
-.form-control:focus {
-  outline: none;
-  border-color: var(--border-focus);
-  box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.15);
-}
-
-/* API Items */
-.apis-container {
-  margin: 16px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.api-box {
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 14px;
-}
-.api-box-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 10px;
-}
-.api-box-title {
-  font-size: 12px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--text-muted);
-}
-.api-box-fields {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 10px;
-}
-@media (min-width: 640px) {
-  .api-box-fields {
-    grid-template-columns: 2fr 110px 2fr;
-  }
-}
-
-/* Buttons */
-.btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  padding: 9px 15px;
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 600;
-  border-radius: var(--radius-md);
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: all 0.15s ease;
-  min-height: 40px;
-}
-.btn-primary {
-  background: var(--primary);
-  color: #fff;
-}
-.btn-primary:hover {
-  background: var(--primary-hover);
-}
-.btn-secondary {
-  background: #fff;
-  color: var(--text-main);
-  border-color: var(--border);
-}
-.btn-secondary:hover {
-  background: var(--bg-subtle);
-}
-.btn-danger {
-  background: var(--danger-bg);
-  color: var(--danger-text);
-  border-color: var(--danger-border);
-}
-.btn-danger:hover {
-  background: #fee2e2;
-}
-.btn-icon-danger {
-  padding: 4px 8px;
-  font-size: 12px;
-  min-height: 28px;
-  background: transparent;
-  color: var(--danger-text);
-  border-radius: var(--radius-sm);
-}
-.btn-icon-danger:hover {
-  background: var(--danger-bg);
-}
-
-.actions-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-top: 14px;
-}
-
-/* Providers List (Responsive Stack on Mobile, Table on Desktop) */
-.provider-card {
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  padding: 16px;
-  margin-bottom: 12px;
-  background: #fff;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.provider-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 8px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
-}
-.provider-name {
-  font-size: 15px;
-  font-weight: 700;
-  color: var(--text-main);
-}
-.provider-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-.provider-apis-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.api-pill-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 10px;
-  background: var(--bg-subtle);
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-}
-.api-url {
-  font-family: 'JetBrains Mono', monospace;
-  color: var(--primary);
-  font-weight: 500;
-  word-break: break-all;
-}
-.api-key-masked {
-  font-family: 'JetBrains Mono', monospace;
-  color: var(--text-muted);
-  background: #fff;
-  padding: 2px 6px;
-  border-radius: 4px;
-  border: 1px solid var(--border);
-}
-.tag-badge {
-  padding: 2px 7px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-.tag-bearer { background: #dbeafe; color: #1e40af; }
-.tag-apikey { background: #fef3c7; color: #92400e; }
-
-.provider-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 4px;
-}
-
-/* Desktop Table (hidden on mobile) */
-.desktop-table-wrap {
-  display: none;
-  overflow-x: auto;
-}
-@media (min-width: 768px) {
-  .mobile-cards-wrap { display: none; }
-  .desktop-table-wrap { display: block; }
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-th {
-  text-align: left;
-  padding: 10px 12px;
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-  font-weight: 600;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.03em;
-}
-td {
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
-  vertical-align: middle;
-}
-tr:last-child td { border-bottom: none; }
-
-/* Log Console */
-.log-toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin-bottom: 12px;
-}
-.console-box {
-  background: #090d16;
-  color: #e2e8f0;
-  border-radius: var(--radius-md);
-  padding: 14px;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 12px;
-  line-height: 1.6;
-  max-height: 480px;
-  overflow-y: auto;
-  border: 1px solid #1e293b;
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-
-/* Toast */
-.toast {
-  position: fixed;
-  bottom: 20px;
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 10px 18px;
-  border-radius: var(--radius-md);
-  font-size: 13px;
-  font-weight: 500;
-  color: #fff;
-  box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.2);
-  z-index: 999;
-  display: none;
-  animation: fadeIn 0.2s ease;
-}
-@keyframes fadeIn {
-  from { opacity: 0; transform: translate(-50%, 10px); }
-  to { opacity: 1; transform: translate(-50%, 0); }
-}
-</style>
-</head>
-<body>
-
-<header>
-  <div class="brand">
-    <div class="brand-icon">MR</div>
-    <div>
-      <div class="brand-name">mini-router</div>
-    </div>
-    <span class="brand-badge">:20130</span>
-  </div>
-  <div class="status-badge" id="statusBadge">
-    <span class="status-dot"></span>
-    <span id="statusText">memeriksa…</span>
-  </div>
-</header>
-
-<nav>
-  <a href="#providers" onclick="showTab('providers')" class="active">Provider</a>
-  <a href="#logs" onclick="showTab('logs')">Log Aktivitas</a>
-  <a href="#state" onclick="showTab('state')">State Router</a>
-  <a href="#health" onclick="showTab('health')">Status Server</a>
-</nav>
-
-<main>
-  <!-- TAB PROVIDERS -->
-  <section id="providers" class="tab-content active">
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Tambah / Edit Provider</h2>
-        <p class="card-subtitle">Konfigurasikan endpoint provider upstream dan multi-key untuk round-robin (langsung aktif realtime tanpa restart).</p>
-      </div>
-
-      <div class="form-grid form-grid-2">
-        <div class="form-group">
-          <label class="form-label" for="pName">Nama Provider</label>
-          <input type="text" id="pName" class="form-control" placeholder="misal: agnes, kenari, grok" autocomplete="off">
-        </div>
-        <div class="form-group">
-          <label class="form-label" for="pTimeout">Timeout (Detik)</label>
-          <input type="number" id="pTimeout" class="form-control" value="60" min="5" max="300">
-        </div>
-      </div>
-
-      <div class="form-group" style="margin-top: 14px;">
-        <label class="form-label">Daftar Kunci / Endpoint API (Round-Robin)</label>
-        <div class="apis-container" id="apiList"></div>
-      </div>
-
-      <div class="actions-bar">
-        <button type="button" class="btn btn-secondary" onclick="addApiRow()">+ Tambah Kunci API</button>
-        <button type="button" class="btn btn-primary" onclick="saveProvider()">Simpan Konfigurasi</button>
-      </div>
-    </div>
-
-    <!-- DAFTAR PROVIDER TERSIMPAN -->
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Provider Terdaftar</h2>
-        <p class="card-subtitle">Semua upstream provider yang siap menerima request chat/completions.</p>
-      </div>
-      <div id="providersWrap">memuat data…</div>
-    </div>
-  </section>
-
-  <!-- TAB LOGS -->
-  <section id="logs" class="tab-content">
-    <div class="card">
-      <div class="log-toolbar">
-        <div>
-          <h2 class="card-title">Log Permintaan</h2>
-          <p class="card-subtitle">Memantau model yang diminta vs model yang benar-benar menjawab.</p>
-        </div>
-        <div style="display:flex;align-items:center;gap:10px;">
-          <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text-muted);cursor:pointer;">
-            <input type="checkbox" id="autoLogs" checked onchange="autoLogs=this.checked"> Auto-refresh (5s)
-          </label>
-          <button class="btn btn-secondary" onclick="loadLogs()">Segarkan</button>
-        </div>
-      </div>
-      <div class="console-box" id="logsPre">memuat log…</div>
-    </div>
-  </section>
-
-  <!-- TAB STATE -->
-  <section id="state" class="tab-content">
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Status State Internal</h2>
-        <p class="card-subtitle">Posisi pointer round-robin per provider dan model respons terakhir.</p>
-      </div>
-      <div class="console-box" id="statePre">memuat state…</div>
-    </div>
-  </section>
-
-  <!-- TAB HEALTH -->
-  <section id="health" class="tab-content">
-    <div class="card">
-      <div class="card-header">
-        <h2 class="card-title">Status Health Endpoint</h2>
-        <p class="card-subtitle">Verifikasi langsung kesiapan service mini-router.</p>
-      </div>
-      <div class="console-box" id="healthPre">memuat health…</div>
-    </div>
-  </section>
-</main>
-
-<div class="toast" id="toast"></div>
-
-<script>
-let autoLogs = true;
-
-function showTab(id) {
-  document.querySelectorAll('.tab-content').forEach(s => s.classList.remove('active'));
-  document.querySelectorAll('nav a').forEach(a => a.classList.remove('active'));
-  const target = document.getElementById(id);
-  if (target) target.classList.add('active');
-  const navItem = document.querySelector('nav a[href="#' + id + '"]');
-  if (navItem) navItem.classList.add('active');
-}
-
-function toast(msg, isOk = true) {
-  const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.style.background = isOk ? '#0f172a' : '#991b1b';
-  t.style.display = 'block';
-  setTimeout(() => { t.style.display = 'none'; }, 2500);
-}
-
-async function api(path, opts = {}) {
-  const h = { 'Content-Type': 'application/json', ...opts.headers };
-  const r = await fetch(path, { ...opts, headers: h });
-  const txt = await r.text();
-  let data;
-  try { data = txt ? JSON.parse(txt) : {}; } catch(e) { data = { _raw: txt }; }
-  if (!r.ok) throw new Error(data.error || data._raw || ('HTTP ' + r.status));
-  return data;
-}
-
-function maskKey(k) {
-  if (!k) return '(tanpa key)';
-  if (k.length <= 8) return '••••••••';
-  return k.slice(0, 4) + '••••••••' + k.slice(-4);
-}
-
-function escapeHtml(s) {
-  return String(s || '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
-}
-
-function addApiRow(val = {}) {
-  const box = document.getElementById('apiList');
-  const count = box.children.length + 1;
-  const div = document.createElement('div');
-  div.className = 'api-box';
-  div.innerHTML = `
-    <div class="api-box-header">
-      <span class="api-box-title">Endpoint / Kunci #${count}</span>
-      <button type="button" class="btn btn-icon-danger" onclick="this.closest('.api-box').remove()">Hapus</button>
-    </div>
-    <div class="api-box-fields">
-      <input type="text" class="form-control" placeholder="Base URL (mis. https://api.agnes.example/v1)" value="${escapeHtml(val.base_url || '')}">
-      <select class="form-control">
-        <option value="bearer" ${val.auth_type === 'bearer' ? 'selected' : ''}>Bearer</option>
-        <option value="apikey" ${val.auth_type === 'apikey' ? 'selected' : ''}>X-API-Key</option>
-      </select>
-      <input type="password" class="form-control" placeholder="API Key" value="${escapeHtml(val.api_key || '')}">
-    </div>
-  `;
-  box.appendChild(div);
-}
-
-function getFormApiRows() {
-  const rows = [];
-  const box = document.getElementById('apiList');
-  for (const el of box.querySelectorAll('.api-box')) {
-    const inputs = el.querySelectorAll('input, select');
-    const base_url = inputs[0].value.trim();
-    const auth_type = inputs[1].value;
-    const api_key = inputs[2].value.trim();
-    if (base_url) {
-      rows.push({ base_url, auth_type, api_key });
-    }
-  }
-  return rows;
-}
-
-async function loadProviders() {
-  const wrap = document.getElementById('providersWrap');
-  try {
-    const data = await api('/api/providers');
-    const list = data.providers || [];
-    if (list.length === 0) {
-      wrap.innerHTML = '<div style="color:var(--text-muted);font-size:14px;padding:10px 0;">Belum ada provider terdaftar. Silakan tambahkan di form atas.</div>';
-      return;
-    }
-
-    // Render mobile cards
-    let mHtml = '<div class="mobile-cards-wrap">';
-    for (const p of list) {
-      mHtml += `
-        <div class="provider-card">
-          <div class="provider-header">
-            <span class="provider-name">${escapeHtml(p.name)}</span>
-            <div class="provider-meta">
-              <span>⏱ ${p.timeout_s || 60}s</span>
-              <span>•</span>
-              <span>Retry: ${(p.retry_on || []).join(', ')}</span>
-            </div>
-          </div>
-          <div class="provider-apis-list">
-      `;
-      for (const a of (p.apis || [])) {
-        mHtml += `
-          <div class="api-pill-item">
-            <span class="tag-badge ${a.auth_type === 'bearer' ? 'tag-bearer' : 'tag-apikey'}">${escapeHtml(a.auth_type || 'bearer')}</span>
-            <span class="api-url">${escapeHtml(a.base_url || '')}</span>
-            <span class="api-key-masked">${maskKey(a.api_key)}</span>
-          </div>
-        `;
-      }
-      mHtml += `
-          </div>
-          <div class="provider-actions">
-            <button class="btn btn-secondary" style="flex:1" onclick="editProvider('${escapeHtml(p.name)}')">Ubah</button>
-            <button class="btn btn-danger" onclick="deleteProvider('${escapeHtml(p.name)}')">Hapus</button>
-          </div>
-        </div>
-      `;
-    }
-    mHtml += '</div>';
-
-    // Render desktop table
-    let dHtml = `
-      <div class="desktop-table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th style="width:18%">Nama Provider</th>
-              <th>Daftar API (Round-Robin)</th>
-              <th style="width:12%">Timeout</th>
-              <th style="width:16%">Retry Codes</th>
-              <th style="width:140px;text-align:right;">Aksi</th>
-            </tr>
-          </thead>
-          <tbody>
-    `;
-    for (const p of list) {
-      dHtml += `
-        <tr>
-          <td><b style="font-size:14px;">${escapeHtml(p.name)}</b></td>
-          <td>
-            <div style="display:flex;flex-direction:column;gap:6px;">
-      `;
-      for (const a of (p.apis || [])) {
-        dHtml += `
-          <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
-            <span class="tag-badge ${a.auth_type === 'bearer' ? 'tag-bearer' : 'tag-apikey'}">${escapeHtml(a.auth_type || 'bearer')}</span>
-            <span style="font-family:'JetBrains Mono',monospace;color:var(--primary);">${escapeHtml(a.base_url || '')}</span>
-            <span class="api-key-masked">${maskKey(a.api_key)}</span>
-          </div>
-        `;
-      }
-      dHtml += `
-            </div>
-          </td>
-          <td>${p.timeout_s || 60} dtk</td>
-          <td><span style="font-size:12px;color:var(--text-muted);">${(p.retry_on || []).join(', ')}</span></td>
-          <td style="text-align:right;">
-            <div style="display:inline-flex;gap:6px;">
-              <button class="btn btn-secondary" style="padding:4px 10px;min-height:30px;font-size:12px;" onclick="editProvider('${escapeHtml(p.name)}')">Ubah</button>
-              <button class="btn btn-danger" style="padding:4px 10px;min-height:30px;font-size:12px;" onclick="deleteProvider('${escapeHtml(p.name)}')">Hapus</button>
-            </div>
-          </td>
-        </tr>
-      `;
-    }
-    dHtml += `
-          </tbody>
-        </table>
-      </div>
-    `;
-
-    wrap.innerHTML = mHtml + dHtml;
-  } catch(e) {
-    wrap.innerHTML = `<div style="color:var(--danger-text);font-size:13px;">Gagal memuat provider: ${escapeHtml(e.message)}</div>`;
-  }
-}
-
-async function saveProvider() {
-  const name = document.getElementById('pName').value.trim();
-  const timeout = parseInt(document.getElementById('pTimeout').value || '60', 10);
-  const apis = getFormApiRows();
-
-  if (!name) {
-    toast('Nama provider wajib diisi!', false);
-    document.getElementById('pName').focus();
-    return;
-  }
-  if (!apis.length) {
-    toast('Tambahkan minimal 1 endpoint API!', false);
-    return;
-  }
-
-  const retry_on = [429, 500, 502, 503, 504];
-  try {
-    await api('/api/providers', {
-      method: 'POST',
-      body: JSON.stringify({ name, timeout_s: timeout, apis, retry_on })
-    });
-    await loadProviders();
-    toast('✓ Provider ' + name + ' tersimpan & langsung aktif!');
-    window.scrollTo({ top: document.getElementById('providersWrap').offsetTop - 80, behavior: 'smooth' });
-  } catch(e) {
-    toast('Gagal menyimpan: ' + e.message, false);
-  }
-}
-
-async function deleteProvider(name) {
-  if (!confirm('Yakin ingin menghapus provider "' + name + '"?')) return;
-  try {
-    await api('/api/providers/' + encodeURIComponent(name), { method: 'DELETE' });
-    await loadProviders();
-    toast('✓ Provider ' + name + ' dihapus (langsung aktif)');
-  } catch(e) {
-    toast('Gagal menghapus: ' + e.message, false);
-  }
-}
-
-async function editProvider(name) {
-  try {
-    const data = await api('/api/providers');
-    const p = (data.providers || []).find(x => x.name === name);
-    if (!p) return;
-
-    document.getElementById('pName').value = p.name;
-    document.getElementById('pTimeout').value = p.timeout_s || 60;
-    const box = document.getElementById('apiList');
-    box.innerHTML = '';
-    for (const a of (p.apis || [])) {
-      addApiRow(a);
-    }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-    toast('Silakan edit data ' + name);
-  } catch(e) {
-    toast('Gagal mengambil data provider', false);
-  }
-}
-
-async function loadLogs() {
-  const pre = document.getElementById('logsPre');
-  try {
-    const data = await api('/api/logs');
-    const logs = data.logs || [];
-    if (!logs.length) {
-      pre.textContent = '(Belum ada riwayat permintaan)';
-      return;
-    }
-    const lines = logs.map(l => {
-      const d = new Date(l.ts * 1000);
-      const timeStr = d.toLocaleTimeString('id-ID', { hour12: false });
-      const statusColor = l.status === 200 ? '✓' : '✗';
-      const inj = l.disuntik ? ' [adapter-injected]' : '';
-      return `[${timeStr}] ${statusColor} HTTP ${l.status} | model: "${l.diminta || '-'}" -> "${l.jawab || '-'}" | prov: ${l.provider || '-'} (api #${l.api_index !== undefined ? l.api_index : '-'}) | ${l.byte || 0} bytes${inj}`;
-    }).reverse().join('\\n');
-    pre.textContent = lines;
-  } catch(e) {
-    pre.textContent = 'Gagal memuat log: ' + e.message;
-  }
-}
-
-async function loadState() {
-  const pre = document.getElementById('statePre');
-  try {
-    const data = await api('/api/state');
-    pre.textContent = JSON.stringify(data, null, 2);
-  } catch(e) {
-    pre.textContent = 'Gagal memuat state: ' + e.message;
-  }
-}
-
-async function loadHealth() {
-  const pre = document.getElementById('healthPre');
-  try {
-    const res = await fetch('/router/health');
-    const txt = await res.text();
-    pre.textContent = `Status: HTTP ${res.status}\\nBody: ${txt}\\nTimestamp: ${new Date().toISOString()}`;
-  } catch(e) {
-    pre.textContent = 'Gagal terhubung ke /router/health: ' + e.message;
-  }
-}
-
-async function checkServerHealth() {
-  const badge = document.getElementById('statusBadge');
-  const text = document.getElementById('statusText');
-  try {
-    const r = await fetch('/api/health');
-    if (r.ok) {
-      badge.className = 'status-badge online';
-      text.textContent = 'online';
-    } else {
-      badge.className = 'status-badge offline';
-      text.textContent = 'error ' + r.status;
-    }
-  } catch(e) {
-    badge.className = 'status-badge offline';
-    text.textContent = 'offline';
-  }
-}
-
-// Inisialisasi awal
-(async () => {
-  addApiRow(); // default 1 row
-  await checkServerHealth();
-  await loadProviders();
-  await loadLogs();
-  await loadState();
-  await loadHealth();
-
-  setInterval(() => {
-    checkServerHealth();
-    if (autoLogs && document.getElementById('logs').classList.contains('active')) {
-      loadLogs();
-    }
-  }, 5000);
-})();
-</script>
-</body>
-</html>"""
+def muat_config():
+    with open(CONFIG_PATH) as f:
+        return json.load(f)
 
 def simpan_config(config):
-    CONFIG_PATH.write_text(json.dumps(config, indent=2))
+    CONFIG_PATH.write_text(json.dumps(config, indent=2, ensure_ascii=False))
 
+# ---------------------------------------------------------------------------
+# Provider helpers
+# ---------------------------------------------------------------------------
+
+def simpan_provider(data):
+    config = muat_config()
+    nama = data.get("name")
+    if not nama:
+        raise ValueError("name wajib diisi")
+    entri = {
+        "name":      nama,
+        "apis":      data.get("apis", []),
+        "timeout_s": int(data.get("timeout_s", 60)),
+        "retry_on":  data.get("retry_on", [429, 500, 502, 503, 504]),
+    }
+    providers = config.setdefault("providers", [])
+    for i, p in enumerate(providers):
+        if p.get("name") == nama:
+            providers[i] = entri
+            simpan_config(config)
+            return
+    providers.append(entri)
+    simpan_config(config)
+
+def hapus_provider(nama):
+    config = muat_config()
+    sebelum = len(config.get("providers", []))
+    config["providers"] = [p for p in config.get("providers", []) if p.get("name") != nama]
+    # hapus juga model_routes yang menggunakan provider ini
+    config["model_routes"] = {
+        alias: r for alias, r in config.get("model_routes", {}).items()
+        if r.get("provider") != nama
+    }
+    if len(config["providers"]) == sebelum:
+        return False
+    simpan_config(config)
+    return True
+
+def cari_provider(config, nama):
+    for p in config.get("providers", []):
+        if p.get("name") == nama:
+            return p
+    return None
+
+# ---------------------------------------------------------------------------
+# Model routes helpers
+# alias -> {"provider": "...", "upstream_model": "...", "label": "...",
+#           "context_length": int? (optional, exposed via /v1/models)}
+# ---------------------------------------------------------------------------
+
+def simpan_route(alias, provider_name, upstream_model, label="", context_length=None):
+    config = muat_config()
+    if not cari_provider(config, provider_name):
+        raise ValueError(f"provider '{provider_name}' tidak ditemukan")
+    entri = {
+        "provider":       provider_name,
+        "upstream_model": upstream_model,
+        "label":          label or upstream_model,
+    }
+    if context_length:
+        entri["context_length"] = int(context_length)
+    config.setdefault("model_routes", {})[alias] = entri
+    simpan_config(config)
+
+def hapus_route(alias):
+    config = muat_config()
+    if alias not in config.get("model_routes", {}):
+        return False
+    del config["model_routes"][alias]
+    simpan_config(config)
+    return True
+
+# ---------------------------------------------------------------------------
+# State, log, rules
+# ---------------------------------------------------------------------------
+
+def baca_state():
+    try:
+        return json.loads(STATE_PATH.read_text())
+    except Exception:
+        return {"pointer": {}, "terakhir_jawab": {}}
+
+def tulis_state(state):
+    STATE_PATH.write_text(json.dumps(state, indent=2))
+
+def catat(rec):
+    with LOG_PATH.open("a") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
 def baca_logs(limit=200):
     try:
@@ -970,45 +137,7 @@ def baca_logs(limit=200):
             continue
     return out
 
-
-def hapus_provider(nama):
-    config = muat_config()
-    sebelum = len(config.get("providers", []))
-    config["providers"] = [p for p in config.get("providers", []) if p.get("name") != nama]
-    if len(config["providers"]) == sebelum:
-        return False
-    simpan_config(config)
-    return True
-
-
-def simpan_provider(data):
-    config = muat_config()
-    nama = data.get("name")
-    if not nama:
-        raise ValueError("name wajib diisi")
-    entri = {
-        "name": nama,
-        "apis": data.get("apis", []),
-        "timeout_s": int(data.get("timeout_s", 60)),
-        "retry_on": data.get("retry_on", [429, 500, 502, 503, 504]),
-    }
-    providers = config.setdefault("providers", [])
-    for i, p in enumerate(providers):
-        if p.get("name") == nama:
-            providers[i] = entri
-            simpan_config(config)
-            return
-    providers.append(entri)
-    simpan_config(config)
-
-
-def muat_config():
-    with open(CONFIG_PATH) as f:
-        return json.load(f)
-
-
 def muat_aturan(config):
-    """Baca aturan dari skill prompt-adapter kalau inject_rules nyala."""
     if not config.get("inject_rules"):
         return None
     jalur = pathlib.Path(config.get("rules_source", "")).expanduser()
@@ -1025,34 +154,6 @@ def muat_aturan(config):
     aturan = re.findall(r"^\d+\.\s.*$", blok, re.M)
     return aturan or None
 
-
-def baca_state():
-    try:
-        return json.loads(STATE_PATH.read_text())
-    except Exception:
-        return {"pointer": {}, "terakhir_jawab": {}}
-
-
-def tulis_state(state):
-    STATE_PATH.write_text(json.dumps(state, indent=2))
-
-
-def catat(rec):
-    with LOG_PATH.open("a") as f:
-        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-
-
-def model_efektif(diminta, state):
-    """Model yang kemungkinan besar menjawab: nama yang diminta kalau konkret,
-    kalau tidak (auto/combo) pakai model yang terakhir benar-benar menjawab."""
-    if not diminta:
-        return state.get("terakhir_jawab", {}).get("global")
-    inti = diminta.split("/", 1)[-1]
-    if inti.lower() in ("auto", "combo", "default") or "combo" in inti.lower():
-        return state.get("terakhir_jawab", {}).get("global")
-    return inti
-
-
 def lemah_menurut_daftar(nama, daftar):
     if not nama:
         return False
@@ -1062,9 +163,7 @@ def lemah_menurut_daftar(nama, daftar):
             return True
     return False
 
-
 def sisipkan_aturan(body, aturan, penanda):
-    """Tempel aturan sebagai pesan sistem. Kembalikan (body_baru, disuntik)."""
     try:
         isi = json.loads(body)
     except Exception:
@@ -1074,7 +173,7 @@ def sisipkan_aturan(body, aturan, penanda):
         return body, False
     blok = penanda + "\nPatuhi aturan berikut tanpa kecuali:\n" + "\n".join(aturan)
     if any(penanda in (p.get("content") or "") for p in pesan if isinstance(p, dict)):
-        return body, False  # sudah ada, jangan dobel
+        return body, False
     if pesan and isinstance(pesan[0], dict) and pesan[0].get("role") == "system":
         pesan[0]["content"] = (pesan[0].get("content") or "") + "\n\n" + blok
     else:
@@ -1082,6 +181,445 @@ def sisipkan_aturan(body, aturan, penanda):
     isi["messages"] = pesan
     return json.dumps(isi).encode(), True
 
+# ---------------------------------------------------------------------------
+# Upstream fetch: import models dari provider
+# ---------------------------------------------------------------------------
+
+def fetch_upstream_models(provider):
+    """Panggil /v1/models ke API pertama provider. Return list of {id, ...}."""
+    apis = provider.get("apis", [])
+    if not apis:
+        return []
+    api  = apis[0]
+    timeout = provider.get("timeout_s", 30)
+    parsed = urlparse(api["base_url"])
+    use_ssl = parsed.scheme == "https"
+    host = parsed.hostname
+    port = parsed.port or (443 if use_ssl else 80)
+    base_path = parsed.path.rstrip("/")
+    path_up = base_path + ("/models" if not base_path.endswith("/v1") else "/models")
+    # base_url berakhir /v1 → path_up = /v1/models (sudah benar)
+    # base_url tanpa /v1  → path_up = .../models
+
+    headers = {}
+    if api.get("api_key"):
+        auth = api.get("auth_type", "bearer")
+        if auth == "bearer":
+            headers["Authorization"] = f"Bearer {api['api_key']}"
+        elif auth == "apikey":
+            headers["X-API-Key"] = api["api_key"]
+
+    try:
+        conn = (http.client.HTTPSConnection(host, port, timeout=timeout)
+                if use_ssl else
+                http.client.HTTPConnection(host, port, timeout=timeout))
+        conn.request("GET", path_up, headers=headers)
+        resp = conn.getresponse()
+        data = json.loads(resp.read())
+        conn.close()
+        return data.get("data", [])
+    except Exception:
+        return []
+
+# ---------------------------------------------------------------------------
+# UI HTML
+# ---------------------------------------------------------------------------
+
+UI_HTML = r"""<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<title>mini-router</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#f8fafc;--card:#fff;--sub:#f1f5f9;--border:#e2e8f0;--bf:#3b82f6;--tx:#0f172a;--muted:#64748b;--dim:#94a3b8;--pri:#2563eb;--prih:#1d4ed8;--ok-bg:#ecfdf5;--ok-tx:#059669;--ok-bd:#a7f3d0;--warn-bg:#fffbeb;--warn-tx:#d97706;--warn-bd:#fde68a;--err-bg:#fef2f2;--err-tx:#dc2626;--err-bd:#fecaca;--r1:6px;--r2:10px;--r3:14px}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'Plus Jakarta Sans',system-ui,sans-serif;background:var(--bg);color:var(--tx);line-height:1.5;min-height:100vh;display:flex;flex-direction:column}
+header{background:#0f172a;color:#fff;padding:14px 20px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #1e293b}
+.brand{display:flex;align-items:center;gap:10px}
+.bi{width:28px;height:28px;background:linear-gradient(135deg,#3b82f6,#1d4ed8);border-radius:8px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;color:#fff}
+.bn{font-size:16px;font-weight:700}
+.bb{font-size:11px;color:#94a3b8;background:#1e293b;padding:2px 6px;border-radius:4px;font-family:'JetBrains Mono',monospace}
+.sb{display:flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;font-size:12px;font-weight:600;background:#1e293b;color:#94a3b8}
+.sb.on{background:rgba(16,185,129,.15);color:#34d399;border:1px solid rgba(16,185,129,.3)}
+.sd{width:8px;height:8px;border-radius:50%;background:currentColor}
+nav{background:var(--card);border-bottom:1px solid var(--border);display:flex;overflow-x:auto;padding:0 16px;scrollbar-width:none}
+nav::-webkit-scrollbar{display:none}
+nav a{padding:14px 16px;font-size:14px;font-weight:600;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap;display:flex;align-items:center;gap:6px;transition:all .15s}
+nav a:hover{color:var(--tx)}
+nav a.active{color:var(--pri);border-bottom-color:var(--pri)}
+main{width:100%;max-width:1000px;margin:0 auto;padding:20px 16px 40px;flex:1}
+.tc{display:none}.tc.active{display:block}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--r3);padding:20px;margin-bottom:20px}
+.ct{font-size:18px;font-weight:700;letter-spacing:-.01em}
+.cs{font-size:13px;color:var(--muted);margin-top:2px}
+.fg{display:flex;flex-direction:column;gap:6px}
+.fl{font-size:13px;font-weight:600}
+.fc{width:100%;padding:10px 12px;font-family:inherit;font-size:14px;background:#fff;border:1px solid var(--border);border-radius:var(--r2);color:var(--tx);transition:border-color .15s,box-shadow .15s}
+.fc:focus{outline:none;border-color:var(--bf);box-shadow:0 0 0 3px rgba(59,130,246,.15)}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:9px 15px;font-family:inherit;font-size:13px;font-weight:600;border-radius:var(--r2);border:1px solid transparent;cursor:pointer;transition:all .15s;min-height:40px}
+.bp{background:var(--pri);color:#fff}.bp:hover{background:var(--prih)}
+.bs{background:#fff;color:var(--tx);border-color:var(--border)}.bs:hover{background:var(--sub)}
+.bok{background:var(--ok-bg);color:var(--ok-tx);border-color:var(--ok-bd)}.bok:hover{background:#d1fae5}
+.bd{background:var(--err-bg);color:var(--err-tx);border-color:var(--err-bd)}.bd:hover{background:#fee2e2}
+.bsm{padding:5px 10px;min-height:30px;font-size:12px}
+.bid{padding:4px 8px;font-size:12px;min-height:28px;background:transparent;color:var(--err-tx);border-radius:var(--r1)}.bid:hover{background:var(--err-bg)}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;padding:10px 12px;background:var(--sub);color:var(--muted);font-weight:600;border-bottom:1px solid var(--border);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
+td{padding:10px 12px;border-bottom:1px solid var(--border);vertical-align:middle}
+tr:last-child td{border-bottom:none}
+.tag{padding:2px 7px;border-radius:4px;font-size:11px;font-weight:600;text-transform:uppercase}
+.tb{background:#dbeafe;color:#1e40af}.ta{background:#fef3c7;color:#92400e}
+.tal{background:#ede9fe;color:#5b21b6;font-family:'JetBrains Mono',monospace;font-size:12px;padding:2px 8px;border-radius:4px}
+.mono{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--pri)}
+.cons{background:#090d16;color:#e2e8f0;border-radius:var(--r2);padding:14px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.6;max-height:480px;overflow-y:auto;border:1px solid #1e293b;white-space:pre-wrap;word-break:break-all}
+.ov{display:none;position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100;align-items:center;justify-content:center;padding:16px}
+.ov.open{display:flex}
+.modal{background:#fff;border-radius:var(--r3);box-shadow:0 20px 40px rgba(0,0,0,.2);width:100%;max-width:680px;max-height:90vh;overflow-y:auto}
+.mh{padding:20px 20px 0;display:flex;align-items:center;justify-content:space-between}
+.mt{font-size:16px;font-weight:700}
+.mb{padding:20px}
+.mf{padding:0 20px 20px;display:flex;justify-content:flex-end;gap:8px}
+.ml{display:flex;flex-direction:column;gap:6px;max-height:380px;overflow-y:auto}
+.mi{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:var(--r2);cursor:pointer;transition:background .1s}
+.mi:hover{background:var(--sub)}
+.mi input[type=checkbox]{width:16px;height:16px;cursor:pointer}
+.mi-id{font-family:'JetBrains Mono',monospace;font-size:13px;flex:1}
+.toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);padding:10px 18px;border-radius:var(--r2);font-size:13px;font-weight:500;color:#fff;box-shadow:0 10px 15px -3px rgba(0,0,0,.2);z-index:999;display:none}
+.empty{padding:24px;text-align:center;color:var(--muted);font-size:14px}
+.abox{background:var(--sub);border:1px solid var(--border);border-radius:var(--r2);padding:14px;margin-bottom:12px}
+.abh{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+.abt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.abf{display:grid;gap:10px}
+@media(min-width:640px){.abf{grid-template-columns:2fr 110px 2fr}}
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="bi">MR</div>
+    <div><div class="bn">mini-router</div></div>
+    <span class="bb">:20130</span>
+  </div>
+  <div class="sb" id="sb"><span class="sd"></span><span id="st">memeriksa...</span></div>
+</header>
+
+<nav>
+  <a href="#models" onclick="showTab('models')" class="active">Model Routes</a>
+  <a href="#providers" onclick="showTab('providers')">Provider</a>
+  <a href="#logs" onclick="showTab('logs')">Log</a>
+  <a href="#state" onclick="showTab('state')">State</a>
+</nav>
+
+<main>
+
+<section id="models" class="tc active">
+  <div class="card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
+      <div><div class="ct">Model Routes</div><div class="cs">Alias yang dipanggil client &rarr; provider + upstream model ID asli</div></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn bok" onclick="openImport()">Import dari Provider</button>
+        <button class="btn bp bsm" onclick="openAddManual()">+ Tambah Manual</button>
+      </div>
+    </div>
+    <div id="routesWrap">memuat...</div>
+  </div>
+</section>
+
+<section id="providers" class="tc">
+  <div class="card">
+    <div class="ct" style="margin-bottom:4px">Tambah / Edit Provider</div>
+    <div class="cs" style="margin-bottom:16px">Endpoint upstream dan multi-key round-robin. Aktif langsung tanpa restart.</div>
+    <div style="display:grid;gap:14px;margin-bottom:14px">
+      <div style="display:grid;gap:14px" id="provForm">
+        <div class="fg"><label class="fl">Nama Provider</label><input type="text" id="pName" class="fc" placeholder="misal: agnes, vansrouter"></div>
+        <div class="fg"><label class="fl">Timeout (detik)</label><input type="number" id="pTimeout" class="fc" value="60" min="5" max="300"></div>
+      </div>
+    </div>
+    <div class="fg" style="margin-bottom:14px">
+      <label class="fl">Daftar Kunci / Endpoint API (Round-Robin)</label>
+      <div id="apiList"></div>
+    </div>
+    <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <button class="btn bs" onclick="addApiRow()">+ Tambah Kunci API</button>
+      <button class="btn bp" onclick="saveProvider()">Simpan Provider</button>
+    </div>
+  </div>
+  <div class="card">
+    <div class="ct" style="margin-bottom:16px">Provider Terdaftar</div>
+    <div id="providersWrap">memuat...</div>
+  </div>
+</section>
+
+<section id="logs" class="tc">
+  <div class="card">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;flex-wrap:wrap;gap:8px">
+      <div><div class="ct">Log Permintaan</div><div class="cs">alias diminta &rarr; upstream model yang benar-benar menjawab</div></div>
+      <div style="display:flex;align-items:center;gap:10px">
+        <label style="display:flex;align-items:center;gap:6px;font-size:13px;color:var(--muted);cursor:pointer"><input type="checkbox" id="alChk" checked onchange="autoLogs=this.checked"> Auto-refresh</label>
+        <button class="btn bs bsm" onclick="loadLogs()">Segarkan</button>
+      </div>
+    </div>
+    <div class="cons" id="logsPre">memuat log...</div>
+  </div>
+</section>
+
+<section id="state" class="tc">
+  <div class="card"><div class="ct" style="margin-bottom:12px">State Internal</div><div class="cons" id="statePre">memuat...</div></div>
+</section>
+
+</main>
+
+<!-- Modal: Import -->
+<div class="ov" id="importModal">
+  <div class="modal">
+    <div class="mh"><span class="mt">Import Model dari Provider</span><button class="btn bs bsm" onclick="closeM('importModal')">x</button></div>
+    <div class="mb">
+      <div class="fg" style="margin-bottom:14px">
+        <label class="fl">Provider</label>
+        <select class="fc" id="impProv" onchange="fetchModels()"><option value="">-- pilih --</option></select>
+      </div>
+      <div id="impStatus" style="font-size:13px;color:var(--muted);margin-bottom:8px"></div>
+      <input type="text" class="fc" id="impSearch" placeholder="Cari model..." oninput="filterModels()" style="display:none;margin-bottom:10px">
+      <div class="ml" id="impList"></div>
+      <div class="fg" style="margin-top:12px">
+        <label class="fl">Context Length (opsional, apply ke semua model terpilih, misal 524288)</label>
+        <input type="number" id="impCtx" class="fc" placeholder="kosongkan = auto" min="4096" step="1">
+      </div>
+    </div>
+    <div class="mf">
+      <button class="btn bs" onclick="closeM('importModal')">Batal</button>
+      <button class="btn bp" onclick="doImport()">Tambahkan Terpilih</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: Tambah Manual -->
+<div class="ov" id="manualModal">
+  <div class="modal">
+    <div class="mh"><span class="mt">Tambah Route Manual</span><button class="btn bs bsm" onclick="closeM('manualModal')">x</button></div>
+    <div class="mb" style="display:flex;flex-direction:column;gap:12px">
+      <div class="fg"><label class="fl">Alias (dipanggil client)</label><input type="text" id="mAlias" class="fc" placeholder="misal: agnes, gpt-cepat"></div>
+      <div class="fg"><label class="fl">Provider</label><select class="fc" id="mProv"></select></div>
+      <div class="fg"><label class="fl">Upstream Model ID (nama asli di provider)</label><input type="text" id="mUpstream" class="fc" placeholder="misal: agn/agnes-3.0-flash"></div>
+      <div class="fg"><label class="fl">Label (opsional)</label><input type="text" id="mLabel" class="fc" placeholder="misal: Agnes 3.0 Flash"></div>
+      <div class="fg"><label class="fl">Context Length (opsional, misal 524288)</label><input type="number" id="mCtx" class="fc" placeholder="kosongkan = auto" min="4096" step="1"></div>
+    </div>
+    <div class="mf">
+      <button class="btn bs" onclick="closeM('manualModal')">Batal</button>
+      <button class="btn bp" onclick="doAddManual()">Simpan</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+let autoLogs=true, modelsCache=[];
+function showTab(id){
+  document.querySelectorAll('.tc').forEach(s=>s.classList.remove('active'));
+  document.querySelectorAll('nav a').forEach(a=>a.classList.remove('active'));
+  document.getElementById(id)?.classList.add('active');
+  document.querySelector('nav a[href="#'+id+'"]')?.classList.add('active');
+}
+function toast(msg,ok=true){const t=document.getElementById('toast');t.textContent=msg;t.style.background=ok?'#0f172a':'#991b1b';t.style.display='block';setTimeout(()=>t.style.display='none',2800);}
+async function api(path,opts={}){
+  const h={'Content-Type':'application/json',...(opts.headers||{})};
+  const r=await fetch(path,{...opts,headers:h});
+  const txt=await r.text();let d;try{d=txt?JSON.parse(txt):{};}catch(e){d={_raw:txt};}
+  if(!r.ok) throw new Error(d.error||d._raw||'HTTP '+r.status);
+  return d;
+}
+function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function mask(k){if(!k)return '(tanpa key)';if(k.length<=8)return 'xxxxxxxx';return k.slice(0,4)+'xxxx'+k.slice(-4);}
+
+async function loadRoutes(){
+  const w=document.getElementById('routesWrap');
+  try{
+    const d=await api('/api/model-routes');
+    const r=d.routes||{},ks=Object.keys(r);
+    if(!ks.length){w.innerHTML='<div class="empty">Belum ada model route. Klik "Import dari Provider" untuk mulai.</div>';return;}
+    let h='<table><thead><tr><th>Alias</th><th>Provider</th><th>Upstream Model ID</th><th>Label</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
+    for(const a of ks.sort()){const v=r[a];
+      const ctx=v.context_length?`<span style="color:var(--dim);font-size:11px">ctx ${v.context_length}</span>`:'';
+      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right"><button class="btn bd bsm" onclick="delRoute('${esc(a)}')">Hapus</button></td></tr>`;
+    }
+    h+='</tbody></table>';w.innerHTML=h;
+  }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+async function delRoute(alias){
+  if(!confirm('Hapus route "'+alias+'"?'))return;
+  try{await api('/api/model-routes/'+encodeURIComponent(alias),{method:'DELETE'});await loadRoutes();toast('Route '+alias+' dihapus');}
+  catch(e){toast('Gagal: '+e.message,false);}
+}
+
+async function openImport(){
+  const sel=document.getElementById('impProv');
+  sel.innerHTML='<option value="">-- pilih --</option>';
+  const d=await api('/api/providers');
+  for(const p of (d.providers||[])) sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}</option>`;
+  document.getElementById('impList').innerHTML='';
+  document.getElementById('impStatus').textContent='';
+  document.getElementById('impSearch').style.display='none';
+  modelsCache=[];
+  document.getElementById('importModal').classList.add('open');
+}
+async function fetchModels(){
+  const pname=document.getElementById('impProv').value;
+  const st=document.getElementById('impStatus'),li=document.getElementById('impList'),sr=document.getElementById('impSearch');
+  if(!pname){li.innerHTML='';return;}
+  st.textContent='Mengambil model dari upstream...';li.innerHTML='';sr.style.display='none';
+  try{
+    const d=await api('/api/providers/'+encodeURIComponent(pname)+'/import-models');
+    modelsCache=d.models||[];
+    st.textContent=modelsCache.length+' model tersedia';
+    sr.style.display='';sr.value='';
+    renderModels(modelsCache);
+  }catch(e){st.textContent='Gagal: '+e.message;modelsCache=[];}
+}
+function renderModels(list){
+  const li=document.getElementById('impList');
+  if(!list.length){li.innerHTML='<div style="padding:12px;color:var(--muted);font-size:13px">Tidak ada model.</div>';return;}
+  li.innerHTML=list.map(m=>`<label class="mi"><input type="checkbox" value="${esc(m.id)}"><span class="mi-id">${esc(m.id)}</span></label>`).join('');
+}
+function filterModels(){
+  const q=document.getElementById('impSearch').value.toLowerCase();
+  renderModels(modelsCache.filter(m=>m.id.toLowerCase().includes(q)));
+}
+async function doImport(){
+  const pname=document.getElementById('impProv').value;
+  if(!pname){toast('Pilih provider dulu',false);return;}
+  const checked=[...document.querySelectorAll('#impList input[type=checkbox]:checked')];
+  if(!checked.length){toast('Pilih minimal 1 model',false);return;}
+  const ctx=document.getElementById('impCtx').value.trim();
+  let ok=0,fail=0;
+  for(const cb of checked){
+    const um=cb.value;
+    const payload={alias:um,provider:pname,upstream_model:um,label:um};
+    if(ctx) payload.context_length=parseInt(ctx,10);
+    try{await api('/api/model-routes',{method:'POST',body:JSON.stringify(payload)});ok++;}
+    catch(e){fail++;}
+  }
+  closeM('importModal');await loadRoutes();
+  toast(`${ok} model ditambahkan${fail?' ('+fail+' gagal)':''}`);
+}
+
+async function openAddManual(){
+  const sel=document.getElementById('mProv');sel.innerHTML='';
+  const d=await api('/api/providers');
+  for(const p of (d.providers||[])) sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}</option>`;
+  document.getElementById('mAlias').value='';
+  document.getElementById('mUpstream').value='';
+  document.getElementById('mLabel').value='';
+  document.getElementById('mCtx').value='';
+  document.getElementById('manualModal').classList.add('open');
+}
+async function doAddManual(){
+  const alias=document.getElementById('mAlias').value.trim();
+  const prov=document.getElementById('mProv').value;
+  const up=document.getElementById('mUpstream').value.trim();
+  const label=document.getElementById('mLabel').value.trim();
+  const ctx=document.getElementById('mCtx').value.trim();
+  if(!alias||!prov||!up){toast('Alias, provider, upstream model wajib diisi',false);return;}
+  const payload={alias,provider:prov,upstream_model:up,label:label||up};
+  if(ctx) payload.context_length=parseInt(ctx,10);
+  try{await api('/api/model-routes',{method:'POST',body:JSON.stringify(payload)});closeM('manualModal');await loadRoutes();toast('Route '+alias+' ditambahkan');}
+  catch(e){toast('Gagal: '+e.message,false);}
+}
+
+function closeM(id){document.getElementById(id).classList.remove('open');}
+document.querySelectorAll('.ov').forEach(el=>el.addEventListener('click',e=>{if(e.target===el)el.classList.remove('open');}));
+
+function addApiRow(val={}){
+  const box=document.getElementById('apiList');
+  const n=box.children.length+1;
+  const d=document.createElement('div');d.className='abox';
+  d.innerHTML=`<div class="abh"><span class="abt">Endpoint #${n}</span><button type="button" class="btn bid" onclick="this.closest('.abox').remove()">Hapus</button></div><div class="abf"><input type="text" class="fc" placeholder="Base URL" value="${esc(val.base_url||'')}"><select class="fc"><option value="bearer" ${val.auth_type==='bearer'?'selected':''}>Bearer</option><option value="apikey" ${val.auth_type==='apikey'?'selected':''}>X-API-Key</option></select><input type="password" class="fc" placeholder="API Key" value="${esc(val.api_key||'')}"></div>`;
+  box.appendChild(d);
+}
+function getApiRows(){
+  return [...document.querySelectorAll('#apiList .abox')].map(el=>{
+    const inp=el.querySelectorAll('input,select');
+    const base_url=inp[0].value.trim(),auth_type=inp[1].value,api_key=inp[2].value.trim();
+    return base_url?{base_url,auth_type,api_key}:null;
+  }).filter(Boolean);
+}
+async function saveProvider(){
+  const name=document.getElementById('pName').value.trim();
+  const timeout=parseInt(document.getElementById('pTimeout').value||'60',10);
+  const apis=getApiRows();
+  if(!name){toast('Nama provider wajib!',false);return;}
+  if(!apis.length){toast('Tambahkan minimal 1 endpoint!',false);return;}
+  try{await api('/api/providers',{method:'POST',body:JSON.stringify({name,timeout_s:timeout,apis,retry_on:[429,500,502,503,504]})});await loadProviders();toast('Provider '+name+' tersimpan');}
+  catch(e){toast('Gagal: '+e.message,false);}
+}
+async function loadProviders(){
+  const w=document.getElementById('providersWrap');
+  try{
+    const d=await api('/api/providers');const list=d.providers||[];
+    if(!list.length){w.innerHTML='<div class="empty">Belum ada provider.</div>';return;}
+    let h='<table><thead><tr><th>Nama</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
+    for(const p of list){
+      const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
+      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><button class="btn bs bsm" onclick="editProv('${esc(p.name)}')">Ubah</button> <button class="btn bd bsm" onclick="delProv('${esc(p.name)}')">Hapus</button></td></tr>`;
+    }
+    h+='</tbody></table>';w.innerHTML=h;
+  }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+async function delProv(name){
+  if(!confirm('Hapus provider "'+name+'"? Route terkait ikut dihapus.'))return;
+  try{await api('/api/providers/'+encodeURIComponent(name),{method:'DELETE'});await loadProviders();await loadRoutes();toast('Provider '+name+' dihapus');}
+  catch(e){toast('Gagal: '+e.message,false);}
+}
+async function editProv(name){
+  try{
+    const d=await api('/api/providers');const p=(d.providers||[]).find(x=>x.name===name);if(!p)return;
+    document.getElementById('pName').value=p.name;document.getElementById('pTimeout').value=p.timeout_s||60;
+    const box=document.getElementById('apiList');box.innerHTML='';for(const a of (p.apis||[])) addApiRow(a);
+    showTab('providers');window.scrollTo({top:0,behavior:'smooth'});toast('Edit provider '+name);
+  }catch(e){toast('Gagal',false);}
+}
+async function loadLogs(){
+  const pre=document.getElementById('logsPre');
+  try{
+    const d=await api('/api/logs');const logs=d.logs||[];
+    if(!logs.length){pre.textContent='(Belum ada log)';return;}
+    pre.textContent=logs.map(l=>{
+      const t=new Date(l.ts*1000).toLocaleTimeString('id-ID',{hour12:false});
+      const ok=l.status===200?'OK':'!!';
+      return `[${t}] ${ok} HTTP ${l.status} | alias:"${l.diminta||'-'}" -> upstream:"${l.upstream_model||l.jawab||'-'}" | prov:${l.provider||'-'} | ${l.byte||0}b${l.disuntik?' [injected]':''}`;
+    }).reverse().join('\n');
+  }catch(e){pre.textContent='Gagal: '+e.message;}
+}
+async function loadState(){
+  const pre=document.getElementById('statePre');
+  try{const d=await api('/api/state');pre.textContent=JSON.stringify(d,null,2);}
+  catch(e){pre.textContent='Gagal: '+e.message;}
+}
+async function checkHealth(){
+  const b=document.getElementById('sb'),t=document.getElementById('st');
+  try{const r=await fetch('/api/health');if(r.ok){b.className='sb on';t.textContent='online';}else{b.className='sb';t.textContent='error '+r.status;}}
+  catch(e){b.className='sb';t.textContent='offline';}
+}
+(async()=>{
+  addApiRow();
+  await checkHealth();await loadRoutes();await loadProviders();await loadLogs();await loadState();
+  setInterval(()=>{
+    checkHealth();
+    if(autoLogs&&document.getElementById('logs').classList.contains('active'))loadLogs();
+    if(document.getElementById('state').classList.contains('active'))loadState();
+  },5000);
+})();
+</script>
+</body>
+</html>"""
+
+# ---------------------------------------------------------------------------
+# HTTP Handler
+# ---------------------------------------------------------------------------
 
 class Router(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -1089,124 +627,141 @@ class Router(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    # ---------- routing inti ----------
-
     def _teruskan(self, method, path, body=None):
-        config = muat_config()
-        aturan = muat_aturan(config)
-        state = baca_state()
-        bind = config.get("bind", "127.0.0.1")
-        port = config.get("port", 20130)
-        retry_on = set()
-        for prov in config.get("providers", []):
-            for code in prov.get("retry_on", [429, 500, 502, 503, 504]):
-                retry_on.add(code)
+        config    = muat_config()
+        aturan    = muat_aturan(config)
+        state     = baca_state()
+        routes    = config.get("model_routes", {})
+        providers = config.get("providers", [])
 
-        model_diminta = None
+        # 1. baca model yang diminta client
+        model_diminta  = None
+        body_parsed    = {}
         if body:
             try:
-                model_diminta = json.loads(body).get("model")
+                body_parsed   = json.loads(body)
+                model_diminta = body_parsed.get("model")
             except Exception:
-                model_diminta = None
+                pass
 
-        efektif = model_efektif(model_diminta, state)
+        # 2. resolve alias -> provider + upstream_model
+        prov_target    = None
+        upstream_model = model_diminta
+        route_info     = routes.get(model_diminta) if model_diminta else None
+
+        if route_info:
+            prov_target    = cari_provider(config, route_info["provider"])
+            upstream_model = route_info.get("upstream_model", model_diminta)
+
+        # 3. rewrite body: ganti "model" ke upstream_model
+        if body and upstream_model and upstream_model != model_diminta:
+            try:
+                body_parsed["model"] = upstream_model
+                body = json.dumps(body_parsed).encode()
+            except Exception:
+                pass
+
+        # 4. inject aturan kalau model lemah
         disuntik = False
-        lemah = lemah_menurut_daftar(efektif, config.get("weak_models", []))
-
+        efektif  = upstream_model
+        lemah    = lemah_menurut_daftar(efektif, config.get("weak_models", []))
         if aturan and efektif and lemah:
             body2, disuntik = sisipkan_aturan(body or b"", aturan, config.get("rule_marker", "[[ADAPTER]]"))
             if disuntik:
                 body = body2
 
-        # coba provider per provider, api per api (round-robin dalam provider)
-        last_error = None
-        served = None
-        resp_status = None
-        total_byte = 0
-        api_digunakan = None
-        berhasil = False
+        # 5. urutan provider — target spesifik dulu, lalu fallback
+        if prov_target:
+            ordered = [prov_target] + [p for p in providers if p.get("name") != prov_target.get("name")]
+        else:
+            ordered = providers
 
-        # urutan provider: mulai dari provider pertama, coba semua
-        providers = config.get("providers", [])
-        pidx = -1
-        for pidx, prov in enumerate(providers):
+        last_error    = None
+        served        = None
+        resp_status   = None
+        total_byte    = 0
+        api_digunakan = None
+        berhasil      = False
+        nama_provider = None
+
+        for prov in ordered:
             apis = prov.get("apis", [])
             if not apis:
                 continue
             timeout = prov.get("timeout_s", 60)
-            # round-robin mulai dari posisi tersimpan per nama provider (hot-reload friendly)
-            pname = prov.get("name", str(pidx))
-            key = f"prov_{pname}"
-            pos = int(state.get("pointer", {}).get(key, 0)) % len(apis)
+            pname   = prov.get("name", "?")
+            key     = f"prov_{pname}"
+            pos     = int(state.get("pointer", {}).get(key, 0)) % len(apis)
             for i in range(len(apis)):
-                api_idx = (pos + i) % len(apis)
-                api = apis[api_idx]
-                api_digunakan = (pidx, api_idx)
+                api_idx   = (pos + i) % len(apis)
+                api_entry = apis[api_idx]
+                api_digunakan = api_idx
                 try:
-                    status, body_resp, served_model = self._panggil_api(api, method, path, body, timeout)
-                    resp_status = status
-                    total_byte = len(body_resp or b"")
-                    served = served_model
-                    berhasil = True
-                    # sukses: advance pointer ke api berikutnya dan keluar
+                    status, body_resp, served_model = self._panggil_api(
+                        api_entry, method, path, body, timeout
+                    )
+                    resp_status   = status
+                    total_byte    = len(body_resp or b"")
+                    served        = served_model
+                    berhasil      = True
+                    nama_provider = pname
                     state.setdefault("pointer", {})[key] = (api_idx + 1) % len(apis)
                     tulis_state(state)
                     break
                 except Exception as e:
                     last_error = e
-                    # coba api berikutnya di provider yang sama
                     continue
             if berhasil:
                 break
 
         if not berhasil:
+            pesan = json.dumps({"error": f"semua provider gagal: {last_error}"}).encode()
             self.send_response(502)
             self.send_header("Content-Type", "application/json")
-            pesan = json.dumps({"error": f"semua provider gagal: {last_error}"}).encode()
             self.send_header("Content-Length", str(len(pesan)))
             self.end_headers()
             self.wfile.write(pesan)
-            catat({
-                "ts": time.time(), "path": path, "status": 502,
-                "diminta": model_diminta, "jawab": None, "efektif": efektif,
-                "disuntik": disuntik, "galat": str(last_error)[:200],
-            })
+            catat({"ts": time.time(), "path": path, "status": 502,
+                   "diminta": model_diminta, "upstream_model": upstream_model,
+                   "jawab": None, "disuntik": disuntik,
+                   "galat": str(last_error)[:200]})
             return
 
-        # update state terakhir jawab
         state.setdefault("terakhir_jawab", {})["global"] = served
         tulis_state(state)
 
-        # kirim respons ke klien
-        ctype = "application/json"
         self.send_response(resp_status)
-        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(total_byte))
         self.end_headers()
         if body_resp:
             self.wfile.write(body_resp)
 
-        catat({
-            "ts": time.time(), "path": path, "status": resp_status,
-            "diminta": model_diminta, "jawab": served, "efektif": efektif,
-            "disuntik": disuntik, "byte": total_byte,
-            "provider": providers[pidx]["name"] if pidx < len(providers) else None,
-            "api_index": api_digunakan[1] if api_digunakan else None,
-        })
+        catat({"ts": time.time(), "path": path, "status": resp_status,
+               "diminta": model_diminta, "upstream_model": upstream_model,
+               "jawab": served, "disuntik": disuntik,
+               "byte": total_byte, "provider": nama_provider,
+               "api_index": api_digunakan})
 
     def _panggil_api(self, api, method, path, body, timeout):
-        """Panggil satu upstream API. Balas (status, body_bytes, model_atau_None)."""
-        parsed = urlparse(api["base_url"])
+        parsed  = urlparse(api["base_url"])
         use_ssl = parsed.scheme == "https"
-        host = parsed.hostname
-        port = parsed.port or (443 if use_ssl else 80)
-        path_prefix = parsed.path.rstrip("/")
-        path_up = path_prefix + path if path_prefix else path
+        host    = parsed.hostname
+        port    = parsed.port or (443 if use_ssl else 80)
+        base_path = parsed.path.rstrip("/")
+        # Hindari double prefix: kalau base_url sudah ada /v1 dan path juga mulai /v1,
+        # strip /v1 dari path supaya tidak jadi /v1/v1/chat/completions
+        if base_path.endswith("/v1") and path.startswith("/v1"):
+            path_up = base_path + path[len("/v1"):]
+        else:
+            path_up = base_path + path
 
-        conn = http.client.HTTPSConnection(host, port, timeout=timeout) if use_ssl else http.client.HTTPConnection(host, port, timeout=timeout)
+        conn = (http.client.HTTPSConnection(host, port, timeout=timeout)
+                if use_ssl else
+                http.client.HTTPConnection(host, port, timeout=timeout))
         headers = {}
         if body is not None:
-            headers["Content-Type"] = "application/json"
+            headers["Content-Type"]   = "application/json"
             headers["Content-Length"] = str(len(body))
         if api.get("api_key"):
             auth = api.get("auth_type", "bearer")
@@ -1214,7 +769,6 @@ class Router(BaseHTTPRequestHandler):
                 headers["Authorization"] = f"Bearer {api['api_key']}"
             elif auth == "apikey":
                 headers["X-API-Key"] = api["api_key"]
-        # forward relevant headers
         for k in ("accept", "accept-encoding"):
             v = self.headers.get(k)
             if v:
@@ -1225,37 +779,41 @@ class Router(BaseHTTPRequestHandler):
         data = resp.read()
         conn.close()
 
-        # coba ekstrak model dari response
         served = None
         m = MODEL_RE.search(data)
         if m:
             served = m.group(1).decode()
 
-        # kalau status >= 400, raise supaya coba api/provider berikutnya (fallback)
         retry_codes = set(api.get("retry_on", [429, 500, 502, 503, 504]))
         if resp.status >= 400 or resp.status in retry_codes:
             raise RuntimeError(f"HTTP {resp.status} dari {api['base_url']}")
 
         return resp.status, data, served
 
-    # ---------- HTTP handlers ----------
+    # -- HTTP dispatch --
 
     def do_GET(self):
-        if self.path == "/ui" or self.path == "/":
+        p = self.path.split("?")[0]
+        if p in ("/", "/ui"):
             self._handle_ui()
-        elif self.path == "/api/health":
+        elif p == "/api/health":
             self._kirim_json({"status": "ok"})
-        elif self.path == "/api/providers":
-            self._handle_api_providers("GET")
-        elif self.path == "/api/logs":
-            self._handle_api_logs()
-        elif self.path == "/api/state":
-            self._handle_api_state()
-        elif self.path == "/api/config":
-            self._handle_api_config("GET")
-        elif self.path == "/v1/models":
-            self._handle_models()
-        elif self.path == "/router/health":
+        elif p == "/api/providers":
+            self._kirim_json({"providers": muat_config().get("providers", [])})
+        elif p.startswith("/api/providers/") and p.endswith("/import-models"):
+            name = unquote(p[len("/api/providers/"):-len("/import-models")])
+            self._handle_import_models(name)
+        elif p == "/api/model-routes":
+            self._kirim_json({"routes": muat_config().get("model_routes", {})})
+        elif p == "/api/logs":
+            self._kirim_json({"logs": baca_logs(200)})
+        elif p == "/api/state":
+            self._kirim_json(baca_state())
+        elif p == "/api/config":
+            self._kirim_json(muat_config())
+        elif p == "/v1/models":
+            self._handle_v1_models()
+        elif p == "/router/health":
             isi = b"ok"
             self.send_response(200)
             self.send_header("Content-Type", "text/plain")
@@ -1266,23 +824,38 @@ class Router(BaseHTTPRequestHandler):
             self._teruskan("GET", self.path)
 
     def do_POST(self):
-        n = int(self.headers.get("Content-Length") or 0)
+        n    = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(n) if n else b""
-        if self.path == "/api/providers":
-            self._handle_api_providers("POST", body)
-        elif self.path == "/api/config":
-            self._handle_api_config("POST", body)
+        p    = self.path.split("?")[0]
+        if p == "/api/providers":
+            self._handle_save_provider(body)
+        elif p == "/api/model-routes":
+            self._handle_save_route(body)
+        elif p == "/api/config":
+            try:
+                simpan_config(json.loads(body) if body else {})
+                self._kirim_json({"ok": True})
+            except Exception as e:
+                self._kirim_json({"error": str(e)}, 400)
         else:
             self._teruskan("POST", self.path, body)
 
     def do_DELETE(self):
-        if self.path.startswith("/api/providers/"):
-            nama = self.path.split("/api/providers/", 1)[1]
-            self._handle_api_delete_provider(nama)
+        p = self.path.split("?")[0]
+        if p.startswith("/api/providers/") and not p.endswith("/import-models"):
+            name = unquote(p[len("/api/providers/"):])
+            if hapus_provider(name):
+                self._kirim_json({"ok": True})
+            else:
+                self._kirim_json({"error": "provider tidak ditemukan"}, 404)
+        elif p.startswith("/api/model-routes/"):
+            alias = unquote(p[len("/api/model-routes/"):])
+            if hapus_route(alias):
+                self._kirim_json({"ok": True})
+            else:
+                self._kirim_json({"error": "route tidak ditemukan"}, 404)
         else:
             self._teruskan("DELETE", self.path)
-
-    # ---------- API + UI handlers ----------
 
     def _kirim_json(self, data, status=200):
         isi = json.dumps(data, ensure_ascii=False).encode()
@@ -1300,65 +873,69 @@ class Router(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(isi)
 
-    def _handle_api_providers(self, method, body=None):
-        config = muat_config()
-        if method == "GET":
-            self._kirim_json({"providers": config.get("providers", [])})
-        elif method == "POST":
-            try:
-                data = json.loads(body) if body else {}
-                simpan_provider(data)
-                self._kirim_json({"ok": True, "note": "aktif langsung (hot-reload)"})
-            except Exception as e:
-                self._kirim_json({"error": str(e)}, 400)
+    def _handle_save_provider(self, body):
+        try:
+            simpan_provider(json.loads(body) if body else {})
+            self._kirim_json({"ok": True, "note": "aktif langsung"})
+        except Exception as e:
+            self._kirim_json({"error": str(e)}, 400)
 
-    def _handle_api_delete_provider(self, nama):
-        ok = hapus_provider(nama)
-        if ok:
-            self._kirim_json({"ok": True, "note": "aktif langsung (hot-reload)"})
-        else:
+    def _handle_save_route(self, body):
+        try:
+            data     = json.loads(body) if body else {}
+            alias    = data.get("alias", "").strip()
+            provider = data.get("provider", "").strip()
+            upstream = data.get("upstream_model", "").strip()
+            label    = data.get("label", "").strip()
+            ctx      = data.get("context_length")
+            if not alias or not provider or not upstream:
+                raise ValueError("alias, provider, dan upstream_model wajib diisi")
+            simpan_route(alias, provider, upstream, label, context_length=ctx)
+            self._kirim_json({"ok": True})
+        except Exception as e:
+            self._kirim_json({"error": str(e)}, 400)
+
+    def _handle_import_models(self, provider_name):
+        config = muat_config()
+        prov   = cari_provider(config, provider_name)
+        if not prov:
             self._kirim_json({"error": "provider tidak ditemukan"}, 404)
+            return
+        models = fetch_upstream_models(prov)
+        self._kirim_json({"provider": provider_name, "models": models})
 
-    def _handle_api_logs(self):
-        self._kirim_json({"logs": baca_logs(200)})
-
-    def _handle_api_state(self):
-        self._kirim_json(baca_state())
-
-    def _handle_api_config(self, method, body=None):
-        if method == "GET":
-            self._kirim_json(muat_config())
-        elif method == "POST":
-            try:
-                data = json.loads(body) if body else {}
-                simpan_config(data)
-                self._kirim_json({"ok": True, "note": "restart service agar berlaku"})
-            except Exception as e:
-                self._kirim_json({"error": str(e)}, 400)
-
-    def _handle_models(self):
-        """Gabungkan daftar model dari semua provider (baca config, bukan live fetch)."""
+    def _handle_v1_models(self):
         config = muat_config()
-        model_set = set()
-        for prov in config.get("providers", []):
-            for api in prov.get("apis", []):
-                # tanpa live fetch, kita belum tahu model upstream; balas daftar kosong + provider
-                pass
-        # Karena kita nggak bisa tahu model upstream tanpa panggil /v1/models tiap provider,
-        # balas daftar kosong tapi sertakan info provider supaya klien tahu router hidup.
-        isi = json.dumps({"object": "list", "data": [], "note": "model di-resolve langsung ke upstream"}).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(isi)))
-        self.end_headers()
-        self.wfile.write(isi)
+        routes = config.get("model_routes", {})
+        now    = int(time.time())
+        data   = []
+        for alias, r in routes.items():
+            entry = {
+                "id":       alias,
+                "object":   "model",
+                "created":  now,
+                "owned_by": r.get("provider", "mini-router"),
+                "meta": {
+                    "upstream_model": r.get("upstream_model"),
+                    "provider":       r.get("provider"),
+                    "label":          r.get("label", alias),
+                }
+            }
+            # Expose context_length so OpenAI-compatible clients auto-detect it
+            if r.get("context_length"):
+                entry["context_length"] = int(r["context_length"])
+            data.append(entry)
+        self._kirim_json({"object": "list", "data": data})
 
 
 def main():
     config = muat_config()
+    if "model_routes" not in config:
+        config["model_routes"] = {}
+        simpan_config(config)
     bind = config.get("bind", "127.0.0.1")
     port = int(config.get("port", 20130))
-    print(f"mini-router dengar di http://{bind}:{port} -> provider lewat config.json")
+    print(f"mini-router dengar di http://{bind}:{port}")
     ThreadingHTTPServer((bind, port), Router).serve_forever()
 
 
