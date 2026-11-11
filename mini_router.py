@@ -89,14 +89,20 @@ def simpan_route(alias, provider_name, upstream_model, label="", context_length=
     config = muat_config()
     if not cari_provider(config, provider_name):
         raise ValueError(f"provider '{provider_name}' tidak ditemukan")
-    entri = {
-        "provider":       provider_name,
-        "upstream_model": upstream_model,
-        "label":          label or upstream_model,
-    }
+    # Merge semantics: mulai dari entri yang sudah ada, lalu override field
+    # yang benar-benar diberikan. Supaya re-import / re-save TIDAK menghapus
+    # context_length (atau label) yang sudah di-set sebelumnya.
+    routes = config.setdefault("model_routes", {})
+    entri = dict(routes.get(alias, {}))
+    entri["provider"]       = provider_name
+    entri["upstream_model"] = upstream_model
+    if label:
+        entri["label"] = label
+    elif "label" not in entri:
+        entri["label"] = upstream_model
     if context_length:
         entri["context_length"] = int(context_length)
-    config.setdefault("model_routes", {})[alias] = entri
+    routes[alias] = entri
     simpan_config(config)
 
 def hapus_route(alias):
@@ -168,6 +174,14 @@ def lemah_menurut_daftar(nama, daftar):
             return True
     return False
 
+def _teks(c):
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(x.get("text", "") for x in c if isinstance(x, dict))
+    return ""
+
+
 def sisipkan_aturan(body, aturan, penanda):
     try:
         isi = json.loads(body)
@@ -177,10 +191,16 @@ def sisipkan_aturan(body, aturan, penanda):
     if not isinstance(pesan, list) or not aturan:
         return body, False
     blok = penanda + "\nPatuhi aturan berikut tanpa kecuali:\n" + "\n".join(aturan)
-    if any(penanda in (p.get("content") or "") for p in pesan if isinstance(p, dict)):
+    # Dedupe hanya pada pesan system; penanda di user/assistant/tool jangan dihitung.
+    if any(penanda in _teks(p.get("content")) for p in pesan
+           if isinstance(p, dict) and p.get("role") == "system"):
         return body, False
     if pesan and isinstance(pesan[0], dict) and pesan[0].get("role") == "system":
-        pesan[0]["content"] = (pesan[0].get("content") or "") + "\n\n" + blok
+        konten = pesan[0].get("content")
+        if isinstance(konten, list):
+            pesan[0]["content"] = konten + [{"type": "text", "text": "\n\n" + blok}]
+        else:
+            pesan[0]["content"] = (konten or "") + "\n\n" + blok
     else:
         pesan.insert(0, {"role": "system", "content": blok})
     isi["messages"] = pesan
@@ -189,6 +209,72 @@ def sisipkan_aturan(body, aturan, penanda):
 # ---------------------------------------------------------------------------
 # Upstream fetch: import models dari provider
 # ---------------------------------------------------------------------------
+
+def cek_koneksi_provider(prov, path_test=None):
+    """Tes koneksi ke setiap endpoint API di provider.
+    Return list of status per endpoint: {index, base_url, status, latency_ms, error, detail}
+    """
+    apis = prov.get("apis", [])
+    results = []
+    timeout = min(prov.get("timeout_s", 10), 10) # cepat untuk probe
+    for idx, api in enumerate(apis):
+        parsed = urlparse(api["base_url"])
+        use_ssl = parsed.scheme == "https"
+        host = parsed.hostname
+        port = parsed.port or (443 if use_ssl else 80)
+        base_path = parsed.path.rstrip("/")
+        
+        target_path = path_test
+        if not target_path:
+            target_path = base_path + ("/models" if not base_path.endswith("/v1") else "/models")
+
+        headers = {}
+        if api.get("api_key"):
+            auth = api.get("auth_type", "bearer")
+            if auth == "bearer":
+                headers["Authorization"] = f"Bearer {api['api_key']}"
+            elif auth == "apikey":
+                headers["X-API-Key"] = api["api_key"]
+
+        t0 = time.time()
+        status = None
+        err_msg = None
+        detail = ""
+        try:
+            conn = (http.client.HTTPSConnection(host, port, timeout=timeout)
+                    if use_ssl else
+                    http.client.HTTPConnection(host, port, timeout=timeout))
+            conn.request("GET", target_path, headers=headers)
+            resp = conn.getresponse()
+            status = resp.status
+            body_resp = resp.read()[:500]
+            conn.close()
+            latency = int((time.time() - t0) * 1000)
+            if status >= 400:
+                try:
+                    err_json = json.loads(body_resp)
+                    detail = err_json.get("error", {}).get("message") or str(err_json.get("error") or "")
+                except Exception:
+                    detail = body_resp.decode(errors="ignore")[:80]
+            results.append({
+                "index": idx,
+                "base_url": api.get("base_url"),
+                "status": status,
+                "latency_ms": latency,
+                "ok": 200 <= status < 400,
+                "detail": detail
+            })
+        except Exception as e:
+            latency = int((time.time() - t0) * 1000)
+            results.append({
+                "index": idx,
+                "base_url": api.get("base_url"),
+                "status": 0,
+                "latency_ms": latency,
+                "ok": False,
+                "error": str(e)
+            })
+    return results
 
 def fetch_upstream_models(provider):
     """Panggil /v1/models ke API pertama provider. Return list of {id, ...}."""
@@ -270,6 +356,7 @@ main{width:100%;max-width:1000px;margin:0 auto;padding:20px 16px 40px;flex:1}
 .bok{background:var(--ok-bg);color:var(--ok-tx);border-color:var(--ok-bd)}.bok:hover{background:#d1fae5}
 .bd{background:var(--err-bg);color:var(--err-tx);border-color:var(--err-bd)}.bd:hover{background:#fee2e2}
 .bsm{padding:5px 10px;min-height:30px;font-size:12px}
+.bico{padding:5px 8px;min-height:30px;font-size:13px;line-height:1}
 .bid{padding:4px 8px;font-size:12px;min-height:28px;background:transparent;color:var(--err-tx);border-radius:var(--r1)}.bid:hover{background:var(--err-bg)}
 table{width:100%;border-collapse:collapse;font-size:13px}
 th{text-align:left;padding:10px 12px;background:var(--sub);color:var(--muted);font-weight:600;border-bottom:1px solid var(--border);font-size:12px;text-transform:uppercase;letter-spacing:.03em}
@@ -450,10 +537,31 @@ async function loadRoutes(){
     let h='<table><thead><tr><th>Alias</th><th>Provider</th><th>Upstream Model ID</th><th>Label</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const a of ks.sort()){const v=r[a];
       const ctx=v.context_length?`<span style="color:var(--dim);font-size:11px">ctx ${v.context_length}</span>`:'';
-      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right"><button class="btn bd bsm" onclick="delRoute('${esc(a)}')">Hapus</button></td></tr>`;
+      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right;white-space:nowrap"><span id="rst-${esc(a)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi route/model" onclick="checkRouteConn('${esc(a)}')">⚡</button> <button class="btn bd bico" title="Hapus route" onclick="delRoute('${esc(a)}')">🗑️</button></td></tr>`;
     }
     h+='</tbody></table>';w.innerHTML=h;
   }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+
+async function checkRouteConn(alias){
+  const el=document.getElementById('rst-'+alias);
+  if(el) el.innerHTML='<span style="font-size:11px;color:var(--muted)">cek...</span>';
+  try{
+    const d=await api('/api/model-routes/'+encodeURIComponent(alias)+'/check');
+    const res=d.results||[];
+    if(!res.length){if(el) el.innerHTML='<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>';return;}
+    const badges=res.map(r=>{
+      const ok=r.ok;
+      const code=r.status||(r.error?'ERR':'?');
+      const bg=ok?'var(--ok-bg)':(r.status===429?'var(--warn-bg)':'var(--err-bg)');
+      const tx=ok?'var(--ok-tx)':(r.status===429?'var(--warn-tx)':'var(--err-tx)');
+      const title=esc((ok?'OK':('HTTP '+code))+(r.latency_ms?` (${r.latency_ms}ms)`:'')+(r.detail?`: ${r.detail}`:'')+(r.error?`: ${r.error}`:''));
+      return `<span class="tag" style="background:${bg};color:${tx}" title="${title}">#${r.index+1}: ${code}</span>`;
+    }).join(' ');
+    if(el) el.innerHTML=badges;
+  }catch(e){
+    if(el) el.innerHTML=`<span class="tag ta" title="${esc(e.message)}">ERR</span>`;
+  }
 }
 async function delRoute(alias){
   if(!confirm('Hapus route "'+alias+'"?'))return;
@@ -542,7 +650,7 @@ function addApiRow(val={}){
   const box=document.getElementById('apiList');
   const n=box.children.length+1;
   const d=document.createElement('div');d.className='abox';
-  d.innerHTML=`<div class="abh"><span class="abt">Endpoint #${n}</span><button type="button" class="btn bid" onclick="this.closest('.abox').remove()">Hapus</button></div><div class="abf"><input type="text" class="fc" placeholder="Base URL" value="${esc(val.base_url||'')}"><select class="fc"><option value="bearer" ${val.auth_type==='bearer'?'selected':''}>Bearer</option><option value="apikey" ${val.auth_type==='apikey'?'selected':''}>X-API-Key</option></select><input type="password" class="fc" placeholder="API Key" value="${esc(val.api_key||'')}"></div>`;
+  d.innerHTML=`<div class="abh"><span class="abt">Endpoint #${n}</span><button type="button" class="btn bid" title="Hapus endpoint" onclick="this.closest('.abox').remove()">🗑️ Hapus</button></div><div class="abf"><input type="text" class="fc" placeholder="Base URL" value="${esc(val.base_url||'')}"><select class="fc"><option value="bearer" ${val.auth_type==='bearer'?'selected':''}>Bearer</option><option value="apikey" ${val.auth_type==='apikey'?'selected':''}>X-API-Key</option></select><input type="password" class="fc" placeholder="API Key" value="${esc(val.api_key||'')}"></div>`;
   box.appendChild(d);
 }
 function getApiRows(){
@@ -569,10 +677,31 @@ async function loadProviders(){
     let h='<table><thead><tr><th>Nama</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const p of list){
       const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
-      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><button class="btn bs bsm" onclick="editProv('${esc(p.name)}')">Ubah</button> <button class="btn bd bsm" onclick="delProv('${esc(p.name)}')">Hapus</button></td></tr>`;
+      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><span id="pst-${esc(p.name)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></td></tr>`;
     }
     h+='</tbody></table>';w.innerHTML=h;
   }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+
+async function checkProvConn(name){
+  const el=document.getElementById('pst-'+name);
+  if(el) el.innerHTML='<span style="font-size:11px;color:var(--muted)">cek...</span>';
+  try{
+    const d=await api('/api/providers/'+encodeURIComponent(name)+'/check');
+    const res=d.results||[];
+    if(!res.length){if(el) el.innerHTML='<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>';return;}
+    const badges=res.map(r=>{
+      const ok=r.ok;
+      const code=r.status||(r.error?'ERR':'?');
+      const bg=ok?'var(--ok-bg)':(r.status===429?'var(--warn-bg)':'var(--err-bg)');
+      const tx=ok?'var(--ok-tx)':(r.status===429?'var(--warn-tx)':'var(--err-tx)');
+      const title=esc((ok?'OK':('HTTP '+code))+(r.latency_ms?` (${r.latency_ms}ms)`:'')+(r.detail?`: ${r.detail}`:'')+(r.error?`: ${r.error}`:''));
+      return `<span class="tag" style="background:${bg};color:${tx}" title="${title}">#${r.index+1}: ${code}</span>`;
+    }).join(' ');
+    if(el) el.innerHTML=badges;
+  }catch(e){
+    if(el) el.innerHTML=`<span class="tag ta" title="${esc(e.message)}">ERR</span>`;
+  }
 }
 async function delProv(name){
   if(!confirm('Hapus provider "'+name+'"? Route terkait ikut dihapus.'))return;
@@ -668,12 +797,16 @@ class Router(BaseHTTPRequestHandler):
 
         # 4. inject aturan kalau model lemah
         disuntik = False
+        alasan   = "config_nonaktif"
         efektif  = upstream_model
         lemah    = lemah_menurut_daftar(efektif, config.get("weak_models", []))
         if aturan and efektif and lemah:
             body2, disuntik = sisipkan_aturan(body or b"", aturan, config.get("rule_marker", "[[ADAPTER]]"))
+            alasan = "disuntik" if disuntik else "sudah_ada"
             if disuntik:
                 body = body2
+        elif aturan:
+            alasan = "model_kuat"
 
         # 5. urutan provider — target spesifik dulu, lalu fallback
         if prov_target:
@@ -728,7 +861,7 @@ class Router(BaseHTTPRequestHandler):
             self.wfile.write(pesan)
             catat({"ts": time.time(), "path": path, "status": 502,
                    "diminta": model_diminta, "upstream_model": upstream_model,
-                   "jawab": None, "disuntik": disuntik,
+                   "jawab": None, "disuntik": disuntik, "alasan": alasan,
                    "galat": str(last_error)[:200]})
             return
 
@@ -744,7 +877,7 @@ class Router(BaseHTTPRequestHandler):
 
         catat({"ts": time.time(), "path": path, "status": resp_status,
                "diminta": model_diminta, "upstream_model": upstream_model,
-               "jawab": served, "disuntik": disuntik,
+               "jawab": served, "disuntik": disuntik, "alasan": alasan,
                "byte": total_byte, "provider": nama_provider,
                "api_index": api_digunakan})
 
@@ -801,6 +934,12 @@ class Router(BaseHTTPRequestHandler):
         p = self.path.split("?")[0]
         if p in ("/", "/ui"):
             self._handle_ui()
+        elif p == "/favicon.ico":
+            # Browser/Dashboard minta favicon — kembalikan 204 kosong, jangan
+            # di-forward ke provider LLM (akan 404 -> 502).
+            self.send_response(204)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
         elif p == "/api/health":
             self._kirim_json({"status": "ok"})
         elif p == "/api/providers":
@@ -808,6 +947,12 @@ class Router(BaseHTTPRequestHandler):
         elif p.startswith("/api/providers/") and p.endswith("/import-models"):
             name = unquote(p[len("/api/providers/"):-len("/import-models")])
             self._handle_import_models(name)
+        elif p.startswith("/api/providers/") and p.endswith("/check"):
+            name = unquote(p[len("/api/providers/"):-len("/check")])
+            self._handle_check_provider(name)
+        elif p.startswith("/api/model-routes/") and p.endswith("/check"):
+            alias = unquote(p[len("/api/model-routes/"):-len("/check")])
+            self._handle_check_route(alias)
         elif p == "/api/model-routes":
             self._kirim_json({"routes": muat_config().get("model_routes", {})})
         elif p == "/api/logs":
@@ -899,6 +1044,30 @@ class Router(BaseHTTPRequestHandler):
             self._kirim_json({"ok": True})
         except Exception as e:
             self._kirim_json({"error": str(e)}, 400)
+
+    def _handle_check_provider(self, provider_name):
+        config = muat_config()
+        prov   = cari_provider(config, provider_name)
+        if not prov:
+            self._kirim_json({"error": "provider tidak ditemukan"}, 404)
+            return
+        results = cek_koneksi_provider(prov)
+        self._kirim_json({"provider": provider_name, "results": results})
+
+    def _handle_check_route(self, alias):
+        config = muat_config()
+        routes = config.get("model_routes", {})
+        r_info = routes.get(alias)
+        if not r_info:
+            self._kirim_json({"error": "route tidak ditemukan"}, 404)
+            return
+        prov_name = r_info.get("provider")
+        prov = cari_provider(config, prov_name)
+        if not prov:
+            self._kirim_json({"error": f"provider '{prov_name}' tidak ditemukan"}, 404)
+            return
+        results = cek_koneksi_provider(prov)
+        self._kirim_json({"alias": alias, "provider": prov_name, "results": results})
 
     def _handle_import_models(self, provider_name):
         config = muat_config()
