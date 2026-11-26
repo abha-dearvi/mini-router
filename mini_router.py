@@ -207,6 +207,41 @@ def sisipkan_aturan(body, aturan, penanda):
     return json.dumps(isi).encode(), True
 
 # ---------------------------------------------------------------------------
+# Non-stream upstream -> SSE untuk client
+# Dipakai untuk model yang tool-call streaming-nya rusak (argumen hilang dan
+# finish_reason datang kepagian). Daftar: config "non_stream_tool_models".
+# ---------------------------------------------------------------------------
+
+def jadi_sse(data, minta_usage):
+    """Ubah respons chat.completion (JSON) jadi SSE. None kalau tidak bisa."""
+    try:
+        isi = json.loads(data)
+        dasar = {"id": isi.get("id"), "object": "chat.completion.chunk",
+                 "created": isi.get("created"), "model": isi.get("model")}
+        if not isi["choices"]:
+            return None
+        chunks = []
+        for ch in isi["choices"]:
+            idx = ch.get("index", 0)
+            delta = {k: v for k, v in ch["message"].items() if v is not None}
+            if delta.get("tool_calls"):
+                delta["tool_calls"] = [dict(t, index=i) for i, t in enumerate(delta["tool_calls"])]
+                # Agnes mengirim content "\n\n" bersama tool-call. Teks tanpa spasi
+                # terlihat dibuang dan tool-call ikut tak dijalankan Hermes.
+                if isinstance(delta.get("content"), str) and not delta["content"].strip():
+                    delta["content"] = "."
+            chunks.append(dict(dasar, choices=[{"index": idx, "delta": delta, "finish_reason": None}]))
+            chunks.append(dict(dasar, choices=[{"index": idx, "delta": {},
+                                                "finish_reason": ch.get("finish_reason")}]))
+        if minta_usage and isi.get("usage"):
+            chunks.append(dict(dasar, choices=[], usage=isi["usage"]))
+        teks = "".join(f"data: {json.dumps(c)}\n\n" for c in chunks)
+        return (teks + "data: [DONE]\n\n").encode()
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
 # Upstream fetch: import models dari provider
 # ---------------------------------------------------------------------------
 
@@ -808,6 +843,21 @@ class Router(BaseHTTPRequestHandler):
         elif aturan:
             alasan = "model_kuat"
 
+        # 4b. request bertool + stream ke model bermasalah -> upstream non-stream
+        paksa       = False
+        minta_usage = False
+        if body and upstream_model in config.get("non_stream_tool_models", []):
+            try:
+                isi = json.loads(body)
+                if isi.get("stream") and isi.get("tools"):
+                    minta_usage = bool((isi.get("stream_options") or {}).get("include_usage"))
+                    isi["stream"] = False
+                    isi.pop("stream_options", None)
+                    body  = json.dumps(isi).encode()
+                    paksa = True
+            except Exception:
+                pass
+
         # 5. urutan provider — target spesifik dulu, lalu fallback
         if prov_target:
             ordered = [prov_target] + [p for p in providers if p.get("name") != prov_target.get("name")]
@@ -827,6 +877,8 @@ class Router(BaseHTTPRequestHandler):
             if not apis:
                 continue
             timeout = prov.get("timeout_s", 60)
+            if paksa:
+                timeout = max(timeout, 240)
             pname   = prov.get("name", "?")
             key     = f"prov_{pname}"
             pos     = int(state.get("pointer", {}).get(key, 0)) % len(apis)
@@ -868,8 +920,14 @@ class Router(BaseHTTPRequestHandler):
         state.setdefault("terakhir_jawab", {})["global"] = served
         tulis_state(state)
 
+        tipe = "application/json"
+        if paksa and resp_status == 200:
+            sse = jadi_sse(body_resp, minta_usage)
+            if sse:
+                body_resp, total_byte, tipe = sse, len(sse), "text/event-stream"
+
         self.send_response(resp_status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", tipe)
         self.send_header("Content-Length", str(total_byte))
         self.end_headers()
         if body_resp:
@@ -879,7 +937,7 @@ class Router(BaseHTTPRequestHandler):
                "diminta": model_diminta, "upstream_model": upstream_model,
                "jawab": served, "disuntik": disuntik, "alasan": alasan,
                "byte": total_byte, "provider": nama_provider,
-               "api_index": api_digunakan})
+               "api_index": api_digunakan, "non_stream": paksa})
 
     def _panggil_api(self, api, method, path, body, timeout):
         parsed  = urlparse(api["base_url"])
@@ -907,7 +965,7 @@ class Router(BaseHTTPRequestHandler):
                 headers["Authorization"] = f"Bearer {api['api_key']}"
             elif auth == "apikey":
                 headers["X-API-Key"] = api["api_key"]
-        for k in ("accept", "accept-encoding"):
+        for k in ("accept",):
             v = self.headers.get(k)
             if v:
                 headers[k] = v
