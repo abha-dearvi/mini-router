@@ -1056,7 +1056,14 @@ class Router(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(isi)
         else:
-            self._teruskan("GET", self.path)
+            # Path GET tak dikenal (probe /version, /props, /tags, /api/show,
+            # dsb dari client model-discovery): jawab 404 dari router, JANGAN
+            # forward ke provider LLM — 404 upstream-nya justru tercatat
+            # sebagai kegagalan key & membanjiri log.
+            self._kirim_json(
+                {"error": "unknown endpoint",
+                 "note": "mini-router melayani GET /v1/models + /api/*; sisanya tidak di-forward ke upstream"},
+                404)
 
     def do_POST(self):
         n    = int(self.headers.get("Content-Length") or 0)
