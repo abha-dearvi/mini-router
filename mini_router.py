@@ -830,6 +830,19 @@ class Router(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+        # 3b. sanitasi khusus sensenova: SenseNova menolak field non-standar
+        # "reasoning_content" pada pesan assistant (400 invalid_request_error).
+        if prov_target and "sensenova" in str(prov_target.get("name", "")) and body_parsed:
+            try:
+                pesan_list = body_parsed.get("messages")
+                if isinstance(pesan_list, list):
+                    for m in pesan_list:
+                        if isinstance(m, dict):
+                            m.pop("reasoning_content", None)
+                    body = json.dumps(body_parsed).encode()
+            except Exception:
+                pass
+
         # 4. inject aturan kalau model lemah
         disuntik = False
         alasan   = "config_nonaktif"
@@ -865,6 +878,7 @@ class Router(BaseHTTPRequestHandler):
             ordered = providers
 
         last_error    = None
+        percobaan     = []
         served        = None
         resp_status   = None
         total_byte    = 0
@@ -900,12 +914,19 @@ class Router(BaseHTTPRequestHandler):
                     break
                 except Exception as e:
                     last_error = e
+                    percobaan.append(f"{pname}#{api_idx}: {str(e)[:160]}")
+                    catat({"ts": time.time(), "path": path, "status": 0,
+                           "diminta": model_diminta, "upstream_model": upstream_model,
+                           "jawab": None, "disuntik": disuntik, "alasan": alasan,
+                           "provider_gagal": pname, "api_index": api_idx,
+                           "galat": str(e)[:600]})
                     continue
             if berhasil:
                 break
 
         if not berhasil:
-            pesan = json.dumps({"error": f"semua provider gagal: {last_error}"}).encode()
+            pesan = json.dumps({"error": f"semua provider gagal: {last_error}",
+                                "percobaan": percobaan}, ensure_ascii=False).encode()
             self.send_response(502)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(pesan)))
@@ -914,7 +935,7 @@ class Router(BaseHTTPRequestHandler):
             catat({"ts": time.time(), "path": path, "status": 502,
                    "diminta": model_diminta, "upstream_model": upstream_model,
                    "jawab": None, "disuntik": disuntik, "alasan": alasan,
-                   "galat": str(last_error)[:200]})
+                   "galat": str(last_error)[:600], "percobaan": percobaan})
             return
 
         state.setdefault("terakhir_jawab", {})["global"] = served
@@ -982,7 +1003,13 @@ class Router(BaseHTTPRequestHandler):
 
         retry_codes = set(api.get("retry_on", [429, 500, 502, 503, 504]))
         if resp.status >= 400 or resp.status in retry_codes:
-            raise RuntimeError(f"HTTP {resp.status} dari {api['base_url']}")
+            detail = ""
+            try:
+                err = json.loads(data).get("error", "")
+                detail = str(err.get("message", err) if isinstance(err, dict) else err)[:400]
+            except Exception:
+                detail = data.decode("utf-8", "replace")[:400]
+            raise RuntimeError(f"HTTP {resp.status} dari {api['base_url']} | {detail}")
 
         return resp.status, data, served
 
