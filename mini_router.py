@@ -14,6 +14,8 @@ import http.client
 import json
 import pathlib
 import re
+import subprocess
+import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, unquote
@@ -85,6 +87,23 @@ def cari_provider(config, nama):
 #           "context_length": int? (optional, exposed via /v1/models)}
 # ---------------------------------------------------------------------------
 
+def _webhook_hermes_sync():
+    """Picu sync snapshot model ke config Hermes di latar belakang (fire-and-forget).
+
+    Gagal sync TIDAK boleh menggagalkan simpan route: semua error ditelan.
+    """
+    try:
+        skrip = pathlib.Path(__file__).resolve().parent / "hermes_model_sync.py"
+        if not skrip.exists():
+            return
+        subprocess.Popen(
+            [sys.executable, str(skrip), "--once"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except Exception:
+        pass
+
 def simpan_route(alias, provider_name, upstream_model, label="", context_length=None):
     config = muat_config()
     if not cari_provider(config, provider_name):
@@ -104,6 +123,7 @@ def simpan_route(alias, provider_name, upstream_model, label="", context_length=
         entri["context_length"] = int(context_length)
     routes[alias] = entri
     simpan_config(config)
+    _webhook_hermes_sync()
 
 def hapus_route(alias):
     config = muat_config()

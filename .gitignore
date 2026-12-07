@@ -7,3 +7,9 @@ proxy-log.jsonl
 __pycache__/
 # backup kerjaan (config.json.bak-* isinya key API nyata) — jangan pernah di-commit
 *.bak-*
+# sync model router -> config Hermes (log, state, lock)
+hermes-model-sync.log
+hermes-model-sync-state.json
+.config-sync.lock
+# hasil capture/debug
+capture/
