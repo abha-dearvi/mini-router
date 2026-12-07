@@ -830,14 +830,15 @@ class Router(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # 3b. sanitasi khusus sensenova: SenseNova menolak field non-standar
-        # "reasoning_content" pada pesan assistant (400 invalid_request_error).
-        if prov_target and "sensenova" in str(prov_target.get("name", "")) and body_parsed:
+        # 3b. sanitasi khusus sensenova: SenseNova menolak pesan assistant yang membawa
+        # DUA field sekaligus "reasoning" + "reasoning_content" (400 invalid_request_error).
+        # "reasoning" dipertahankan; reasoning_content hanya dibuang bila reasoning ada.
+        if prov_target and "sensenova" in str(prov_target.get("name", "")).lower() and body_parsed:
             try:
                 pesan_list = body_parsed.get("messages")
                 if isinstance(pesan_list, list):
                     for m in pesan_list:
-                        if isinstance(m, dict):
+                        if isinstance(m, dict) and "reasoning" in m:
                             m.pop("reasoning_content", None)
                     body = json.dumps(body_parsed).encode()
             except Exception:
