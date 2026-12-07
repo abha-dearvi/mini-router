@@ -16,13 +16,16 @@ import pathlib
 import re
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse, unquote
+from urllib.parse import urlparse, unquote, parse_qs
 
 CONFIG_PATH = pathlib.Path(__file__).resolve().parent / "config.json"
 LOG_PATH    = pathlib.Path(__file__).resolve().parent / "proxy-log.jsonl"
 STATE_PATH  = pathlib.Path(__file__).resolve().parent / "router-state.json"
+USAGE_PATH  = pathlib.Path(__file__).resolve().parent / "usage-log.jsonl"
+_USAGE_LOCK = threading.Lock()
 
 MODEL_RE = re.compile(rb'"model"\s*:\s*"([^"]+)"')
 
@@ -162,6 +165,125 @@ def baca_logs(limit=200):
         except Exception:
             continue
     return out
+
+# ---------------------------------------------------------------------------
+# Usage (token) log + agregasi
+# ---------------------------------------------------------------------------
+
+def _angka(x):
+    try:
+        return int(x)
+    except (TypeError, ValueError):
+        return 0
+
+def normalisasi_usage(u):
+    """usage upstream -> {input, output, cache_read, cache_write}.
+
+    input = SELURUH token prompt, cache dihitung bagian dari input:
+    - OpenAI: prompt_tokens sudah termasuk cached_tokens
+    - Anthropic: input_tokens BELUM termasuk cache -> dijumlahkan sendiri
+    - DeepSeek: prompt_tokens sudah termasuk cache hit
+    """
+    if not isinstance(u, dict):
+        return None
+    det        = u.get("prompt_tokens_details")
+    cache_baca = (det or {}).get("cached_tokens") if isinstance(det, dict) else None
+    if cache_baca is None:
+        cache_baca = u.get("cache_read_input_tokens", u.get("prompt_cache_hit_tokens"))
+    cache_tulis = u.get("cache_creation_input_tokens")
+    if "prompt_tokens" in u:
+        inp = u.get("prompt_tokens")
+    elif "input_tokens" in u:
+        inp = _angka(u.get("input_tokens")) + _angka(cache_baca) + _angka(cache_tulis)
+    else:
+        inp = None
+    out = u.get("completion_tokens", u.get("output_tokens"))
+    if inp is None and out is None and cache_baca is None and cache_tulis is None:
+        return None
+    return {"input": _angka(inp), "output": _angka(out),
+            "cache_read": _angka(cache_baca), "cache_write": _angka(cache_tulis)}
+
+def ekstrak_usage(body):
+    """Ambil usage dari body upstream: JSON biasa atau SSE (chunk terakhir yang punya usage)."""
+    if not body:
+        return None
+    teks = body.decode("utf-8", "replace").strip()
+    if not teks:
+        return None
+    if teks.startswith("data:") or "\ndata:" in teks:
+        terakhir = None
+        for baris in teks.splitlines():
+            baris = baris.strip()
+            if not baris.startswith("data:"):
+                continue
+            payload = baris[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                isi = json.loads(payload)
+            except Exception:
+                continue
+            if isinstance(isi, dict) and isinstance(isi.get("usage"), dict):
+                terakhir = isi["usage"]
+        return normalisasi_usage(terakhir)
+    try:
+        isi = json.loads(teks)
+    except Exception:
+        return None
+    return normalisasi_usage(isi.get("usage")) if isinstance(isi, dict) else None
+
+def catat_usage(rec):
+    baris = json.dumps(rec, ensure_ascii=False)
+    with _USAGE_LOCK:
+        with USAGE_PATH.open("a") as f:
+            f.write(baris + "\n")
+
+RENTANG = {"today": None, "24h": 24 * 3600, "7d": 7 * 86400, "30d": 30 * 86400}
+_KOSONG = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
+           "total": 0, "permintaan": 0}
+
+def _batas_waktu(jendela, sekarang):
+    if jendela == "today":
+        lt = time.localtime(sekarang)
+        return time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday,
+                           0, 0, 0, lt.tm_wday, lt.tm_yday, -1))
+    return sekarang - RENTANG[jendela]
+
+def baca_usage(jendela="today", sekarang=None):
+    """Agregasi usage-log untuk satu rentang waktu."""
+    sekarang = time.time() if sekarang is None else sekarang
+    if jendela not in RENTANG:
+        jendela = "today"
+    batas  = _batas_waktu(jendela, sekarang)
+    total  = dict(_KOSONG)
+    per    = {}
+    try:
+        f = USAGE_PATH.open()
+    except Exception:
+        f = None
+    if f:
+        with f:
+            for baris in f:
+                try:
+                    rec = json.loads(baris)
+                except Exception:
+                    continue
+                ts = rec.get("ts")
+                if not isinstance(ts, (int, float)) or ts < batas:
+                    continue
+                nama = rec.get("model") or rec.get("upstream_model") or "?"
+                hit  = per.setdefault(nama, dict(_KOSONG, upstream=rec.get("upstream_model")))
+                for k in ("input", "output", "cache_read", "cache_write"):
+                    v = _angka(rec.get(k))
+                    hit[k] += v
+                    total[k] += v
+                hit["total"]  += _angka(rec.get("input")) + _angka(rec.get("output"))
+                hit["permintaan"] += 1
+                total["total"] += _angka(rec.get("input")) + _angka(rec.get("output"))
+                total["permintaan"] += 1
+    model = sorted(per.items(), key=lambda kv: kv[1]["total"], reverse=True)
+    return {"range": jendela, "sejak": int(batas), "total": total,
+            "model": [dict(v, model=k) for k, v in model]}
 
 def muat_aturan(config):
     if not config.get("inject_rules"):
@@ -440,6 +562,12 @@ tr:last-child td{border-bottom:none}
 .abh{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
 .abt{font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
 .abf{display:grid;gap:10px}
+.stats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
+.stat{background:var(--sub);border:1px solid var(--border);border-radius:var(--r2);padding:14px}
+.stat .k{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
+.stat .v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+.stat .s{font-size:11px;color:var(--dim);margin-top:2px}
+
 @media(min-width:640px){.abf{grid-template-columns:2fr 110px 2fr}}
 </style>
 </head>
@@ -458,6 +586,7 @@ tr:last-child td{border-bottom:none}
   <a href="#models" onclick="showTab('models')" class="active">Model Routes</a>
   <a href="#providers" onclick="showTab('providers')">Provider</a>
   <a href="#logs" onclick="showTab('logs')">Log</a>
+  <a href="#usage" onclick="showTab('usage')">Usage</a>
   <a href="#state" onclick="showTab('state')">State</a>
 </nav>
 
@@ -511,6 +640,22 @@ tr:last-child td{border-bottom:none}
       </div>
     </div>
     <div class="cons" id="logsPre">memuat log...</div>
+  </div>
+</section>
+
+<section id="usage" class="tc">
+  <div class="card">
+    <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
+      <div><div class="ct">Penggunaan Token</div><div class="cs">Dari semua model yang dilayani router. Input = seluruh prompt (cache termasuk di dalamnya).</div></div>
+      <div id="usageRange" style="display:flex;gap:6px;flex-wrap:wrap">
+        <button class="btn bp bsm" data-r="today" onclick="loadUsage('today')">Hari ini</button>
+        <button class="btn bs bsm" data-r="24h" onclick="loadUsage('24h')">24 jam</button>
+        <button class="btn bs bsm" data-r="7d" onclick="loadUsage('7d')">7 hari</button>
+        <button class="btn bs bsm" data-r="30d" onclick="loadUsage('30d')">30 hari</button>
+      </div>
+    </div>
+    <div class="stats" id="usageTotals">memuat...</div>
+    <div style="margin-top:18px" id="usageModels">memuat...</div>
   </div>
 </section>
 
@@ -783,6 +928,39 @@ async function loadLogs(){
     }).reverse().join('\n');
   }catch(e){pre.textContent='Gagal: '+e.message;}
 }
+let usageRange='today';
+function fmtN(n){return (Number(n)||0).toLocaleString('id-ID');}
+function statBox(k,v,s){return `<div class="stat"><div class="k">${esc(k)}</div><div class="v">${fmtN(v)}</div>${s?`<div class="s">${esc(s)}</div>`:''}</div>`;}
+async function loadUsage(r){
+  if(r) usageRange=r;
+  document.querySelectorAll('#usageRange button').forEach(b=>{
+    const on=b.dataset.r===usageRange;
+    b.className='btn bsm '+(on?'bp':'bs');
+  });
+  const t=document.getElementById('usageTotals'), m=document.getElementById('usageModels');
+  try{
+    const d=await api('/api/usage?range='+encodeURIComponent(usageRange));
+    const tt=d.total||{};
+    const cache=(tt.cache_read||0)+(tt.cache_write||0);
+    t.innerHTML=statBox('Total',tt.total,`${fmtN(tt.permintaan)} permintaan`)
+      +statBox('Input',tt.input,cache?`termasuk cache ${fmtN(tt.cache_read)}`:'')
+      +statBox('Output',tt.output)
+      +statBox('Cache',cache,`baca ${fmtN(tt.cache_read)} · tulis ${fmtN(tt.cache_write)}`);
+    const rows=d.model||[];
+    if(!rows.length){m.innerHTML='<div class="empty">Belum ada data pada rentang ini.</div>';return;}
+    let h='<table><thead><tr><th>Model</th><th style="text-align:right">Permintaan</th><th style="text-align:right">Input</th><th style="text-align:right">Output</th><th style="text-align:right">Cache</th><th style="text-align:right">Total</th></tr></thead><tbody>';
+    // semua nilai lewat esc()/fmtN() sebelum masuk innerHTML
+    for(const r of rows){
+      h+=`<tr><td><span class="tal">${esc(r.model)}</span> <span style="color:var(--dim);font-size:11px">${esc(r.upstream||'')}</span></td>
+        <td style="text-align:right">${fmtN(r.permintaan)}</td>
+        <td style="text-align:right">${fmtN(r.input)}</td>
+        <td style="text-align:right">${fmtN(r.output)}</td>
+        <td style="text-align:right">${fmtN((r.cache_read||0)+(r.cache_write||0))}</td>
+        <td style="text-align:right"><b>${fmtN(r.total)}</b></td></tr>`;
+    }
+    h+='</tbody></table>';m.innerHTML=h;
+  }catch(e){t.innerHTML=m.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
 async function loadState(){
   const pre=document.getElementById('statePre');
   try{const d=await api('/api/state');pre.textContent=JSON.stringify(d,null,2);}
@@ -795,10 +973,11 @@ async function checkHealth(){
 }
 (async()=>{
   addApiRow();
-  await checkHealth();await loadRoutes();await loadProviders();await loadLogs();await loadState();
+  await checkHealth();await loadRoutes();await loadProviders();await loadLogs();await loadState();await loadUsage();
   setInterval(()=>{
     checkHealth();
     if(autoLogs&&document.getElementById('logs').classList.contains('active'))loadLogs();
+    if(document.getElementById('usage').classList.contains('active'))loadUsage();
     if(document.getElementById('state').classList.contains('active'))loadState();
   },5000);
 })();
@@ -902,6 +1081,7 @@ class Router(BaseHTTPRequestHandler):
         percobaan     = []
         served        = None
         resp_status   = None
+        body_resp     = b""
         total_byte    = 0
         api_digunakan = None
         berhasil      = False
@@ -961,6 +1141,13 @@ class Router(BaseHTTPRequestHandler):
 
         state.setdefault("terakhir_jawab", {})["global"] = served
         tulis_state(state)
+
+        pemakaian = ekstrak_usage(body_resp)
+        if pemakaian:
+            catat_usage(dict(pemakaian, ts=time.time(),
+                             model=model_diminta, upstream_model=upstream_model,
+                             jawab=served, provider=nama_provider,
+                             stream=bool(body_parsed.get("stream"))))
 
         tipe = "application/json"
         if paksa and resp_status == 200:
@@ -1063,6 +1250,9 @@ class Router(BaseHTTPRequestHandler):
             self._kirim_json({"routes": muat_config().get("model_routes", {})})
         elif p == "/api/logs":
             self._kirim_json({"logs": baca_logs(200)})
+        elif p == "/api/usage":
+            q = parse_qs(urlparse(self.path).query)
+            self._kirim_json(baca_usage((q.get("range") or ["today"])[0]))
         elif p == "/api/state":
             self._kirim_json(baca_state())
         elif p == "/api/config":

@@ -3,6 +3,7 @@ config.json
 # runtime state & log
 router-state.json
 proxy-log.jsonl
+usage-log.jsonl
 *.log
 __pycache__/
 # backup kerjaan (config.json.bak-* isinya key API nyata) — jangan pernah di-commit
