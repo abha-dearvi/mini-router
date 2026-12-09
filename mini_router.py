@@ -1020,6 +1020,24 @@ class Router(BaseHTTPRequestHandler):
         if route_info:
             prov_target    = cari_provider(config, route_info["provider"])
             upstream_model = route_info.get("upstream_model", model_diminta)
+        else:
+            # Model tanpa route = bukan milik mini-router. mini-router independen:
+            # hanya alias yang terdaftar di GET /v1/models yang dilayani. Tanpa ini,
+            # nama model dari app lain (mis. agness/agnes-3.0-flash milik vansproxy)
+            # ikut diteruskan ke SEMUA provider dan membanjiri log/dashboard mereka.
+            pesan = json.dumps(
+                {"error": f"model tidak dikenal: {model_diminta}",
+                 "note": "mini-router hanya melayani alias di GET /v1/models"},
+                ensure_ascii=False).encode()
+            self.send_response(404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(pesan)))
+            self.end_headers()
+            self.wfile.write(pesan)
+            catat({"ts": time.time(), "path": path, "status": 404,
+                   "diminta": model_diminta, "upstream_model": upstream_model,
+                   "jawab": None, "alasan": "model_tanpa_route"})
+            return
 
         # 3. rewrite body: ganti "model" ke upstream_model
         if body and upstream_model and upstream_model != model_diminta:
