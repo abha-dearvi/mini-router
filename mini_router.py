@@ -466,6 +466,25 @@ def cek_koneksi_provider(prov, path_test=None):
             })
     return results
 
+def sanitasi_provider(prov_target, body_parsed):
+    """Koreksi param yang ditolak upstream tertentu. Return True bila body diubah.
+
+    Subq (api.subq.ai): temperature WAJIB 1, dan thinking tidak boleh dimatikan
+    (reasoning_effort "none" ditolak). Nilai effort lain (minimal/low/high) diterima.
+    """
+    if not prov_target or not isinstance(body_parsed, dict):
+        return False
+    if str(prov_target.get("name", "")).lower() != "subq":
+        return False
+    ubah = False
+    if body_parsed.get("temperature") != 1:
+        body_parsed["temperature"] = 1
+        ubah = True
+    if str(body_parsed.get("reasoning_effort", "")).lower() == "none":
+        body_parsed.pop("reasoning_effort", None)
+        ubah = True
+    return ubah
+
 def cek_model_via_chat(prov, upstream_model):
     """Probe ketersediaan MODEL (bukan cuma endpoint) lewat POST /chat.
 
@@ -1145,6 +1164,10 @@ class Router(BaseHTTPRequestHandler):
                     body = json.dumps(body_parsed).encode()
             except Exception:
                 pass
+
+        # 3c. koreksi param yang ditolak upstream (Subq: temperature=1, thinking wajib nyala)
+        if body_parsed and sanitasi_provider(prov_target, body_parsed):
+            body = json.dumps(body_parsed).encode()
 
         # 4. suntik aturan milik model ini; request bertool dan chat biasa beda set
         disuntik = False
