@@ -466,6 +466,79 @@ def cek_koneksi_provider(prov, path_test=None):
             })
     return results
 
+def cek_model_via_chat(prov, upstream_model):
+    """Probe ketersediaan MODEL (bukan cuma endpoint) lewat POST /chat.
+
+    GET /models cuma membuktikan key-nya hidup; POST /chat membuktikan
+    model-nya benar-benar bisa dipakai sekarang: langganan mencakup model
+    (kalau tidak -> 400/404) dan kuota belum habis (kalau habis -> 402/429).
+    Proba tiap api, berhenti di 2xx pertama (hemat token). Bentuk hasil per
+    api sama dengan cek_koneksi_provider sehingga badge UI tetap jalan.
+    """
+    apis    = prov.get("apis", [])
+    timeout = min(prov.get("timeout_s", 30), 30)
+    body    = json.dumps({
+        "model": upstream_model,
+        "messages": [{"role": "user", "content": "ping"}],
+        "max_tokens": 8,
+    }).encode()
+    results = []
+    for idx, api in enumerate(apis):
+        parsed    = urlparse(api["base_url"])
+        use_ssl   = parsed.scheme == "https"
+        host      = parsed.hostname
+        port      = parsed.port or (443 if use_ssl else 80)
+        base_path = parsed.path.rstrip("/")
+        target    = base_path + "/chat/completions"
+        headers   = {"Content-Type": "application/json"}
+        if api.get("api_key"):
+            auth = api.get("auth_type", "bearer")
+            if auth == "bearer":
+                headers["Authorization"] = f"Bearer {api['api_key']}"
+            elif auth == "apikey":
+                headers["X-API-Key"] = api["api_key"]
+        status = 0
+        ok     = False
+        detail = ""
+        err    = None
+        t0     = time.time()
+        try:
+            conn = (http.client.HTTPSConnection(host, port, timeout=timeout)
+                    if use_ssl else
+                    http.client.HTTPConnection(host, port, timeout=timeout))
+            conn.request("POST", target, body=body, headers=headers)
+            resp = conn.getresponse()
+            raw  = resp.read()
+            conn.close()
+            status = resp.status
+            ok = 200 <= status < 300
+            if not ok:
+                try:
+                    ej = json.loads(raw)
+                    e  = ej.get("error", ej)
+                    detail = (e.get("message") or str(e))[:200] if isinstance(e, dict) else str(e)[:200]
+                except Exception:
+                    detail = raw.decode("utf-8", "replace")[:200]
+        except Exception as ex:
+            err = str(ex)[:200]
+        latency = int((time.time() - t0) * 1000)
+        results.append({
+            "index": idx,
+            "base_url": api.get("base_url"),
+            "status": status,
+            "ok": ok,
+            "latency_ms": latency,
+            "detail": detail,
+            "error": err,
+        })
+        if ok:
+            break  # sudah terbukti tersedia; jangan probe key lain (hemat)
+    return {
+        "model": upstream_model,
+        "available": any(r["ok"] for r in results),
+        "results": results,
+    }
+
 def fetch_upstream_models(provider):
     """Panggil /v1/models ke API pertama provider. Return list of {id, ...}."""
     apis = provider.get("apis", [])
@@ -750,7 +823,7 @@ async function loadRoutes(){
     let h='<table><thead><tr><th>Alias</th><th>Provider</th><th>Upstream Model ID</th><th>Label</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const a of ks.sort()){const v=r[a];
       const ctx=v.context_length?`<span style="color:var(--dim);font-size:11px">ctx ${v.context_length}</span>`:'';
-      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right;white-space:nowrap"><span id="rst-${esc(a)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi route/model" onclick="checkRouteConn('${esc(a)}')">⚡</button> <button class="btn bd bico" title="Hapus route" onclick="delRoute('${esc(a)}')">🗑️</button></td></tr>`;
+      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right;white-space:nowrap"><span id="rst-${esc(a)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek ketersediaan model via POST /chat (400=ga dilangganan, 402/429=kuota habis)" onclick="checkRouteConn('${esc(a)}')">⚡</button> <button class="btn bd bico" title="Hapus route" onclick="delRoute('${esc(a)}')">🗑️</button></td></tr>`;
     }
     h+='</tbody></table>';w.innerHTML=h;
   }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
@@ -1416,8 +1489,14 @@ class Router(BaseHTTPRequestHandler):
         if not prov:
             self._kirim_json({"error": f"provider '{prov_name}' tidak ditemukan"}, 404)
             return
-        results = cek_koneksi_provider(prov)
-        self._kirim_json({"alias": alias, "provider": prov_name, "results": results})
+        # Cek KETERSEDIAAN model, bukan cuma konektivitas endpoint: POST /chat
+        # dengan upstream_model route ini. Model yang tidak dilangganan ->
+        # 400/404; kuota habis -> 402/429. GET /models tidak menangkap keduanya.
+        upstream_model = r_info.get("upstream_model", alias)
+        out = cek_model_via_chat(prov, upstream_model)
+        self._kirim_json({"alias": alias, "provider": prov_name,
+                          "model": out["model"], "available": out["available"],
+                          "results": out["results"]})
 
     def _handle_import_models(self, provider_name):
         config = muat_config()
