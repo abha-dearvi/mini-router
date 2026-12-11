@@ -5,9 +5,10 @@ Fitur:
   - Endpoint OpenAI-compatible: POST /v1/chat/completions, GET /v1/models
   - Model routes: alias -> {provider, upstream_model}
   - Import models: tarik /v1/models dari upstream, pilih mana yang mau diekspos
-  - Round-robin multi-key per provider + fallback antar provider
+  - Round-robin multi-key per provider (tanpa fallback antar provider)
+  - Wasit: jawaban yang cuma janji tanpa tool-call diminta ulang sekali
   - /v1/models expose alias yang terdaftar
-  - Optional: suntik aturan sistem ke model lemah
+  - Optional: suntik aturan per model (folder rules/)
 """
 
 import http.client
@@ -285,36 +286,18 @@ def baca_usage(jendela="today", sekarang=None):
     return {"range": jendela, "sejak": int(batas), "total": total,
             "model": [dict(v, model=k) for k, v in model]}
 
-def muat_aturan(config):
-    if not config.get("inject_rules"):
-        return None
-    # Prioritas 1: rules_source dari config (path lama Hermes).
-    # Prioritas 2: fallback ke rules.md di folder app (bundled, self-contained).
-    raw = (config.get("rules_source") or "").strip()
-    jalur = pathlib.Path(raw).expanduser() if raw else pathlib.Path()
-    if not jalur.is_file():
-        jalur = pathlib.Path(__file__).resolve().parent / "rules.md"
-    if not jalur.is_file():
-        return None
-    teks = jalur.read_text()
-    awal = teks.find(config.get("rules_section", "## Isi aturan"))
-    if awal < 0:
-        return None
-    akhir = teks.find(config.get("rules_end_marker", "## Cara isi"), awal)
-    if akhir < 0:
-        akhir = len(teks)
-    blok = teks[awal:akhir]
-    aturan = re.findall(r"^\d+\.\s.*$", blok, re.M)
-    return aturan or None
+def muat_aturan(config, model, mode):
+    """Aturan khusus satu model: rules/<model>.<chat|tools>.md (nama harus persis).
 
-def lemah_menurut_daftar(nama, daftar):
-    if not nama:
-        return False
-    nl = nama.lower()
-    for m in daftar:
-        if m.lower() in nl or nl in m.lower():
-            return True
-    return False
+    Tidak ada file -> tidak ada suntikan.
+    """
+    if not config.get("inject_rules") or not model:
+        return None
+    nama = model.split("/")[-1]
+    jalur = pathlib.Path(__file__).resolve().parent / "rules" / f"{nama}.{mode}.md"
+    if not jalur.is_file():
+        return None
+    return re.findall(r"^\d+\.\s.*$", jalur.read_text(), re.M) or None
 
 def _teks(c):
     if isinstance(c, str):
@@ -381,6 +364,36 @@ def jadi_sse(data, minta_usage):
         return (teks + "data: [DONE]\n\n").encode()
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Wasit: model menjanjikan aksi ("aku akan cek ...") lalu berhenti tanpa tool-call
+# ---------------------------------------------------------------------------
+
+_KERJA = (r"(?:cek|periksa|lihat|liat|baca|jalankan|jalanin|kerjakan|kerjain|cari|ukur|audit|"
+          r"buat|bikin|tulis|perbaiki|mulai|eksekusi|lanjut(?:kan)?|coba)")
+_JANJI_RE = re.compile(
+    r"(?<!yang )\b(?:aku|saya|gue|gua)\s+(?:(?:akan|bakal|mau)\s+)?" + _KERJA + r"\b"
+    r"|\bakan\s+(?:aku|saya|gue|gua)\s+\w+"
+    r"|\b(?:let me|i['’]ll|i will)\b", re.I)
+# Tawaran / janji bersyarat memang menunggu user, jangan diulang.
+_SYARAT_RE = re.compile(r"\b(?:kalau|kalo|jika|bila|bilang|nanti|if)\b", re.I)
+_WASIT_MAKS_HURUF = 600
+
+def cuma_janji(data):
+    """True kalau chat.completion berhenti di pengumuman aksi tanpa tool-call."""
+    try:
+        ch = json.loads(data)["choices"][0]
+        pesan = ch["message"]
+        if pesan.get("tool_calls") or ch.get("finish_reason") != "stop":
+            return False
+        teks = _teks(pesan.get("content")).strip()
+        if not teks or len(teks) > _WASIT_MAKS_HURUF or "?" in teks[-200:]:
+            return False
+        kalimat = [k for k in re.split(r"(?<=[.!…])\s+|\n+", teks) if k.strip()][-1]
+        return bool(_JANJI_RE.search(kalimat)) and not _SYARAT_RE.search(kalimat)
+    except Exception:
+        return False
 
 
 # ---------------------------------------------------------------------------
@@ -997,7 +1010,6 @@ class Router(BaseHTTPRequestHandler):
 
     def _teruskan(self, method, path, body=None):
         config    = muat_config()
-        aturan    = muat_aturan(config)
         state     = baca_state()
         routes    = config.get("model_routes", {})
         providers = config.get("providers", [])
@@ -1061,18 +1073,16 @@ class Router(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # 4. inject aturan kalau model lemah
+        # 4. suntik aturan milik model ini; request bertool dan chat biasa beda set
         disuntik = False
-        alasan   = "config_nonaktif"
-        efektif  = upstream_model
-        lemah    = lemah_menurut_daftar(efektif, config.get("weak_models", []))
-        if aturan and efektif and lemah:
+        alasan   = "tanpa_aturan"
+        mode     = "tools" if body_parsed.get("tools") else "chat"
+        aturan   = muat_aturan(config, upstream_model, mode)
+        if aturan:
             body2, disuntik = sisipkan_aturan(body or b"", aturan, config.get("rule_marker", "[[ADAPTER]]"))
-            alasan = "disuntik" if disuntik else "sudah_ada"
+            alasan = f"disuntik_{mode}" if disuntik else "sudah_ada"
             if disuntik:
                 body = body2
-        elif aturan:
-            alasan = "model_kuat"
 
         # 4b. request bertool + stream ke model bermasalah -> upstream non-stream
         paksa       = False
@@ -1089,13 +1099,12 @@ class Router(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
-        # 5. urutan provider — target spesifik dulu, lalu fallback
-        if prov_target:
-            ordered = [prov_target] + [p for p in providers if p.get("name") != prov_target.get("name")]
-        else:
-            ordered = providers
+        # 5. HANYA provider milik route. Isi percakapan tidak boleh terkirim ke provider
+        # lain; fallback antar model diurus client (mis. fallback_providers Hermes).
+        ordered = [prov_target] if prov_target else []
 
         last_error    = None
+        status_gagal  = None
         percobaan     = []
         served        = None
         resp_status   = None
@@ -1133,6 +1142,7 @@ class Router(BaseHTTPRequestHandler):
                     break
                 except Exception as e:
                     last_error = e
+                    status_gagal = getattr(e, "status", None)
                     percobaan.append(f"{pname}#{api_idx}: {str(e)[:160]}")
                     catat({"ts": time.time(), "path": path, "status": 0,
                            "diminta": model_diminta, "upstream_model": upstream_model,
@@ -1144,14 +1154,16 @@ class Router(BaseHTTPRequestHandler):
                 break
 
         if not berhasil:
-            pesan = json.dumps({"error": f"semua provider gagal: {last_error}",
+            # Teruskan status asli upstream (429 tetap 429) supaya client tahu sebabnya.
+            kode = status_gagal or 502
+            pesan = json.dumps({"error": f"provider gagal: {last_error}",
                                 "percobaan": percobaan}, ensure_ascii=False).encode()
-            self.send_response(502)
+            self.send_response(kode)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(pesan)))
             self.end_headers()
             self.wfile.write(pesan)
-            catat({"ts": time.time(), "path": path, "status": 502,
+            catat({"ts": time.time(), "path": path, "status": kode,
                    "diminta": model_diminta, "upstream_model": upstream_model,
                    "jawab": None, "disuntik": disuntik, "alasan": alasan,
                    "galat": str(last_error)[:600], "percobaan": percobaan})
@@ -1166,6 +1178,21 @@ class Router(BaseHTTPRequestHandler):
                              model=model_diminta, upstream_model=upstream_model,
                              jawab=served, provider=nama_provider,
                              stream=bool(body_parsed.get("stream"))))
+
+        # Wasit: minta ulang sekali dengan request yang sama. Gagal -> pakai jawaban pertama.
+        wasit = None
+        if paksa and resp_status == 200 and cuma_janji(body_resp):
+            try:
+                st2, data2, served2 = self._panggil_api(api_entry, method, path, body, timeout)
+                wasit = "ulang_tetap_janji" if cuma_janji(data2) else "ulang_ok"
+                resp_status, body_resp, served, total_byte = st2, data2, served2, len(data2)
+                pemakaian2 = ekstrak_usage(data2)
+                if pemakaian2:
+                    catat_usage(dict(pemakaian2, ts=time.time(),
+                                     model=model_diminta, upstream_model=upstream_model,
+                                     jawab=served2, provider=nama_provider, stream=True))
+            except Exception:
+                wasit = "ulang_gagal"
 
         tipe = "application/json"
         if paksa and resp_status == 200:
@@ -1184,7 +1211,7 @@ class Router(BaseHTTPRequestHandler):
                "diminta": model_diminta, "upstream_model": upstream_model,
                "jawab": served, "disuntik": disuntik, "alasan": alasan,
                "byte": total_byte, "provider": nama_provider,
-               "api_index": api_digunakan, "non_stream": paksa})
+               "api_index": api_digunakan, "non_stream": paksa, "wasit": wasit})
 
     def _panggil_api(self, api, method, path, body, timeout):
         parsed  = urlparse(api["base_url"])
@@ -1235,7 +1262,9 @@ class Router(BaseHTTPRequestHandler):
                 detail = str(err.get("message", err) if isinstance(err, dict) else err)[:400]
             except Exception:
                 detail = data.decode("utf-8", "replace")[:400]
-            raise RuntimeError(f"HTTP {resp.status} dari {api['base_url']} | {detail}")
+            galat = RuntimeError(f"HTTP {resp.status} dari {api['base_url']} | {detail}")
+            galat.status = resp.status
+            raise galat
 
         return resp.status, data, served
 
