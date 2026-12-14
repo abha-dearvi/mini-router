@@ -1,73 +1,79 @@
-# DEPLOY.md — Deploy mini-router di VPS / mesin baru
+# DEPLOY.md — pasang mini-router di mesin baru
 
-Panduan untuk agen lain / operator: men-deploy mini-router dari repo ini ke
-VPS atau mesin baru. Mini-router adalah proxy LLM OpenAI-compatible
-(**Python stdlib saja, tanpa pip dependencies**).
+Untuk agen lain atau operator. Mini-router adalah proxy LLM OpenAI-compatible berbasis
+**Python stdlib saja** (tidak ada `pip install`).
+
+Diuji pada Debian 13 / Ubuntu 24.04 dengan Python 3.12 tanpa dependensi. Python 3.8+ cukup.
 
 ---
 
 ## 0. Prasyarat
 
-- Python 3.8+ (`python3 --version`).
-- Akses `git clone` ke repo ini.
-- API key provider LLM yang valid (contoh: Agnes, atau provider OpenAI-compatible
-  lain). **Kunci ini TIDAK pernah ada di repo.**
+- `python3` (3.8+), `git`, `curl`.
+- Akses clone ke repo ini.
+- API key provider LLM yang valid. **Key tidak pernah ada di repo.**
 
 ## 1. Clone
 
 ```bash
-git clone https://github.com/abha-dearvi/mini-router.git
-cd mini-router
+git clone https://github.com/abha-dearvi/mini-router.git ~/mini-router
+cd ~/mini-router
+git log -1 --oneline          # catat commit yang dipasang
+ls mini_router.py planner.py config.example.json rules/ README.md DEPLOY.md
 ```
 
-Pastikan file yang diharapkan ada:
+`planner.py` dan folder `rules/` wajib ada. Clone yang tidak punya keduanya berasal dari
+commit lama — pull dulu.
 
-```bash
-ls mini_router.py rules.md config.example.json README.md
-```
-
-## 2. Buat config.json (wajib, berisi key nyata)
-
-`config.json` di-gitignore — file ini tidak akan pernah ikut ter-commit.
+## 2. Buat config.json
 
 ```bash
 cp config.example.json config.json
-vi config.json
+chmod 600 config.json
 ```
 
-Yang WAJIB disesuaikan:
+Yang wajib diisi/disesuaikan:
 
 | Field | Keterangan |
 |---|---|
-| `providers[].apis[].base_url` | Endpoint upstream, mis. `https://apihub.agnes-ai.com/v1` |
-| `providers[].apis[].api_key` | **Isi dengan key asli.** Placeholder `***` tidak akan bekerja. |
-| `providers[].apis[].auth_type` | `bearer` (Authorization: Bearer) atau `apikey` (X-API-Key). |
-| `bind` | `127.0.0.1` = aman, cuma lokal; `0.0.0.0` = bisa diakses dari luar **hanya jika ada firewall/nginx di depan**. Router ini tidak punya autentikasi sendiri. |
-| `port` | Default `20130`. |
-| `inject_rules` | `true` untuk menyuntik aturan per model dari folder `rules/`; `false` untuk menonaktifkan. |
-| `rules/<model>.chat.md` | Aturan untuk request tanpa tools. Nama model harus persis; tidak ada file = tidak disuntik. |
-| `rule_marker` | Penanda blok aturan (default `[[ADAPTER]]`). |
-| `rules/<model>.tools.md` | Aturan pendek untuk request bertools. |
+| `providers[].apis[].base_url` | Endpoint upstream, mis. `https://kenari.id/v1` |
+| `providers[].apis[].api_key` | **Key asli.** Placeholder `ISI_...` tidak akan bekerja. |
+| `providers[].apis[].auth_type` | `bearer` (Authorization: Bearer) atau `apikey` (X-API-Key) |
+| `providers[].timeout_s` | default 60 detik |
+| `providers[].retry_on` | default `[429,500,502,503,504]` |
+| `model_routes` | alias → `{provider, upstream_model, label, context_length}`. **Hanya alias di sini yang dilayani**; alias lain dijawab 404 (tidak di-fan-out ke semua provider). |
+| `bind` | `127.0.0.1` = lokal saja; `0.0.0.0` = terbuka dan router ini **tanpa autentikasi**, hanya kalau ada firewall/tailnet di depan |
+| `port` | default `20130` |
+| `inject_rules` | `true` = suntik aturan dari `rules/` |
+| `planner` | opsional. Kalau `enabled`, alias di `planner.alias` dijalankan dua tahap (planner lalu worker) |
 
-> Jika tidak ada API key yang valid di tangan, **berhenti dan minta ke pemilik
-> repo** — jangan menebak atau memakai key orang lain.
+> Tidak ada key valid di tangan? Berhenti dan minta ke pemilik repo. Jangan menebak,
+> jangan memakai key orang lain.
+
+Cek isi config tanpa membocorkan key:
+
+```bash
+python3 - <<'PY'
+import json
+c = json.load(open("config.json"))
+print("provider:", len(c.get("providers", [])), "| route:", len(c.get("model_routes", {})))
+for p in c.get("providers", []):
+    for a in p.get("apis", []):
+        k = a.get("api_key") or ""
+        print(" ", p.get("name"), "panjang key", len(k), "->", "siap" if len(k) > 12 else "BELUM DIISI")
+PY
+```
 
 ## 3. Jalankan
 
-Foreground (debug):
+Foreground dulu, untuk melihat error dengan mata sendiri:
 
 ```bash
 python3 mini_router.py
-# Output: "mini-router dengar di http://127.0.0.1:20130"
+# "mini-router dengar di http://127.0.0.1:20130"
 ```
 
-Background cepat:
-
-```bash
-nohup python3 mini_router.py > mini-router.log 2>&1 &
-```
-
-Systemd user unit (disarankan untuk produksi):
+Kalau sudah benar, pasang service systemd **user** (tanpa root):
 
 ```bash
 mkdir -p ~/.config/systemd/user
@@ -77,79 +83,90 @@ Description=mini-router LLM proxy
 After=network-online.target
 
 [Service]
-WorkingDirectory=/path/ke/mini-router
-ExecStart=/usr/bin/python3 /path/ke/mini-router/mini_router.py
+WorkingDirectory=/home/USER/mini-router
+ExecStart=/usr/bin/python3 /home/USER/mini-router/mini_router.py
 Restart=always
 RestartSec=3
 
 [Install]
 WantedBy=default.target
 EOF
-
 systemctl --user daemon-reload
 systemctl --user enable --now mini-router.service
-loginctl enable-linger $USER   # supaya lanjut jalan walau SSH putus
+sudo loginctl enable-linger USER      # tetap hidup setelah SSH putus
 ```
 
-Cek status:
+Ganti `USER` dan path-nya. `enable-linger` biasanya butuh sudo; kalau diblokir gate,
+minta izin pemilik mesin.
+
+## 4. Verifikasi — harus dibuktikan, bukan diasumsikan
 
 ```bash
-systemctl --user is-active mini-router.service   # -> active
+systemctl --user is-active mini-router.service       # -> active
+curl -s http://127.0.0.1:20130/router/health         # -> ok
+curl -s http://127.0.0.1:20130/v1/models | python3 -c "import sys,json;print([m['id'] for m in json.load(sys.stdin)['data']])"
 ```
 
-## 4. Verifikasi
+Smoke test chat (ganti `ALIAS` dengan alias yang ada di `model_routes`):
 
 ```bash
-# Health
-curl -s http://127.0.0.1:20130/router/health        # -> ok
-
-# Daftar model (harus memuat alias yang terdaftar)
-curl -s http://127.0.0.1:20130/v1/models | head -c 400
-
-# Smoke test chat
 curl -s http://127.0.0.1:20130/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"<alias-model>","messages":[{"role":"user","content":"Halo, balas satu kata."}],"max_tokens":10}'
-# Harus return HTTP 200 + {"object":"chat.completion", ...}
+  -d '{"model":"ALIAS","messages":[{"role":"user","content":"Balas satu kata: siap"}],"max_tokens":8}'
+# harapan: HTTP 200 + {"object":"chat.completion", ...}
 ```
 
-## 5. Membaca log
-
-Log JSONL per request di `proxy-log.jsonl` (selalu ditulis, tanpa key).
+Bukti aturan per model bekerja — pakai alias yang punya `rules/<alias>.chat.md`:
 
 ```bash
-tail -n 5 proxy-log.jsonl
+tail -n 1 ~/mini-router/proxy-log.jsonl | python3 -c "import sys,json;d=json.load(sys.stdin);print({k:d.get(k) for k in ('diminta','provider','status','disuntik','alasan')})"
+# harapan: disuntik True, alasan disuntik_chat
 ```
 
-Field relevan: `diminta`, `upstream_model`, `status`, `disuntik`
-(true/false), `alasan` — nilai yang mungkin:
+`disuntik: false` dengan `alasan: tanpa_aturan` itu benar untuk alias yang tidak punya
+berkas aturan — bukan bug.
 
-| `alasan` | Arti |
+## 5. Kalau ada beberapa mesin
+
+- **Satu router per mesin yang butuh model.** Memakai router mesin lain lewat tailnet
+  menambah satu kali pulang-pergi jaringan per request (terukur +350-500 ms untuk jarak
+  Jakarta↔Eropa) dan membuat mesin ini bergantung pada mesin sana.
+- Kalau memang perlu lintas mesin: bind ke IP tailnet mesin itu (`"bind": "100.x.y.z"`)
+  atau `tailscale serve --bg --tcp 20130 tcp://127.0.0.1:20130`. Jangan `0.0.0.0` di VPS.
+- Beberapa instance dengan config berbeda boleh jalan di mesin berbeda: state, log, dan
+  usage ikut folder kerja masing-masing.
+
+## 6. Operasional
+
+| Kebutuhan | Perintah |
 |---|---|
-| `disuntik` | Aturan berhasil disuntikkan. |
-| `sudah_ada` | Penanda (`[[ADAPTER]]`) sudah ada di pesan **system** → dilewati (anti-dobel). |
-| `disuntik_chat` / `disuntik_tools` | Aturan model itu disuntikkan. |
-| `tanpa_aturan` | `inject_rules` false atau tidak ada file aturan untuk model itu. |
+| status | `systemctl --user status mini-router` |
+| restart | `systemctl --user restart mini-router` |
+| log request terakhir | `tail -n 20 ~/mini-router/proxy-log.jsonl` |
+| pemakaian token | `curl -s 'http://127.0.0.1:20130/api/usage?range=7d'` |
+| UI | buka `http://127.0.0.1:20130/ui` |
 
-Jika model tidak mendapat aturan: cek `alasan` di log ini dan nama file di `rules/`.
+Jangan restart saat ada request berjalan — restart memutus koneksi streaming yang aktif.
+Cek dulu log hening beberapa menit.
 
-## 6. Troubleshooting singkat
+## 7. Troubleshooting
 
-| Gejala | Penyebab umum | Solusi |
+| Gejala | Sebab umum | Solusi |
 |---|---|---|
-| `python3: No module named ...` | Ada pip dependency? | Tidak seharusnya: gunakan stdlib murni. |
-| `[Errno 98] Address already in use` | Port dipakai | Ganti `port` di config.json atau matikan proses lama. |
-| `curl` timeout dari luar | `bind` 127.0.0.1 / firewall | Set `bind` ke `0.0.0.0` + firewall/nginx. |
-| Health ok tapi chat 502 | API key salah / provider down | Cek `galat` di log, perbaiki `api_key`/`base_url`. |
-| Model tidak dikenal | Alias belum di `model_routes` | Tambah route lewat `POST /api/model-routes` atau edit config.json. |
-| `config.json` hilang | Belum dicopy | `cp config.example.json config.json`, lalu isi key. |
+| `[Errno 98] Address already in use` | port 20130 dipakai | ganti `port`, atau matikan proses lama (`ss -ltnp \| grep 20130`) |
+| health ok tapi chat 502 | key salah / provider down | cek `status` dan `galat` di `proxy-log.jsonl`, perbaiki `api_key`/`base_url` |
+| chat 404 `model tidak dikenal` | alias tidak ada di `model_routes` | tambah route lewat UI atau `POST /api/model-routes` |
+| `disuntik: false, alasan: tanpa_aturan` | tidak ada `rules/<alias>.chat.md` | buat berkasnya; nama harus persis sama dengan alias |
+| `ModuleNotFoundError` | ada dependensi pip? | tidak seharusnya — router stdlib murni |
+| service mati setelah SSH putus | `linger` belum aktif | `sudo loginctl enable-linger USER` |
+| `GET /models` (tanpa `/v1`) balas 404 | memang begitu | pakai `/v1/models`; path GET lain dijawab 404 lokal, tidak di-forward ke upstream |
+| `config.json` hilang | belum dicopy | `cp config.example.json config.json`, isi key |
 
-## 7. Aturan yang tidak boleh dilanggar
+## 8. Aturan yang tidak boleh dilanggar
 
-- **Jangan pernah commit `config.json`** (ada di .gitignore) dan jangan pernah
-  mencetak `api_key` ke log/output/chat.
-- Jangan mengubah `rules.md` tanpa koordinasi — itu dipakai sebagai fallback
-  aturan.
-- Jangan me-restart service saat ada request yang sedang berjalan (restart
-  memutus request yang berjalan). Cek dulu `proxy-log.jsonl` hening beberapa
-  menit.
+- **Jangan pernah commit `config.json`** dan jangan cetak `api_key` ke log, output, atau
+  chat. `config.json`, `config.json.bak-*`, `*.log`, `router-state.json`,
+  `usage-log.jsonl` sudah ada di `.gitignore`.
+- Jangan bind `0.0.0.0` di mesin ber-IP publik.
+- Jangan mengubah isi `rules/` hanya untuk menyesuaikan selera mesin baru — isi aturan itu
+  keputusan pemilik repo.

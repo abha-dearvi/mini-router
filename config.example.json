@@ -27,5 +27,25 @@
         504
       ]
     }
-  ]
+  ],
+  "model_routes": {
+    "contoh-model": {
+      "provider": "contoh-provider",
+      "upstream_model": "contoh-model",
+      "label": "contoh-model",
+      "context_length": 131072
+    },
+    "contoh-cepat": {
+      "provider": "contoh-provider",
+      "upstream_model": "contoh-model-mini",
+      "label": "contoh-cepat"
+    }
+  },
+  "planner": {
+    "enabled": false,
+    "alias": "contoh-cepat",
+    "planner": "contoh-model",
+    "worker": "contoh-cepat",
+    "max_calls": 2
+  }
 }
