@@ -44,11 +44,10 @@ Yang WAJIB disesuaikan:
 | `providers[].apis[].auth_type` | `bearer` (Authorization: Bearer) atau `apikey` (X-API-Key). |
 | `bind` | `127.0.0.1` = aman, cuma lokal; `0.0.0.0` = bisa diakses dari luar **hanya jika ada firewall/nginx di depan**. Router ini tidak punya autentikasi sendiri. |
 | `port` | Default `20130`. |
-| `inject_rules` | `true` untuk menyuntik aturan (`rules.md`) ke `weak_models`; `false` untuk menonaktifkan. |
-| `weak_models` | Daftar model yang dianggap "lemah" dan diberi aturan sistem. |
+| `inject_rules` | `true` untuk menyuntik aturan per model dari folder `rules/`; `false` untuk menonaktifkan. |
+| `rules/<model>.chat.md` | Aturan untuk request tanpa tools. Nama model harus persis; tidak ada file = tidak disuntik. |
 | `rule_marker` | Penanda blok aturan (default `[[ADAPTER]]`). |
-| `rules_source` | Path file aturan. Default `rules.md` (bundled, relatif ke folder repo) — paling aman. |
-| `rules_section` / `rules_end_marker` | Marker bagian teks di dalam file aturan yang diambil. |
+| `rules/<model>.tools.md` | Aturan pendek untuk request bertools. |
 
 > Jika tidak ada API key yang valid di tangan, **berhenti dan minta ke pemilik
 > repo** — jangan menebak atau memakai key orang lain.
@@ -129,10 +128,10 @@ Field relevan: `diminta`, `upstream_model`, `status`, `disuntik`
 |---|---|
 | `disuntik` | Aturan berhasil disuntikkan. |
 | `sudah_ada` | Penanda (`[[ADAPTER]]`) sudah ada di pesan **system** → dilewati (anti-dobel). |
-| `model_kuat` | Model tidak termasuk `weak_models`, tidak disuntik. |
-| `config_nonaktif` | `inject_rules` false / aturan kosong / tidak ketemu. |
+| `disuntik_chat` / `disuntik_tools` | Aturan model itu disuntikkan. |
+| `tanpa_aturan` | `inject_rules` false atau tidak ada file aturan untuk model itu. |
 
-Jika model lemah tidak mendapat aturan: cek `alasan` di log ini.
+Jika model tidak mendapat aturan: cek `alasan` di log ini dan nama file di `rules/`.
 
 ## 6. Troubleshooting singkat
 

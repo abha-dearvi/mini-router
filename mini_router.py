@@ -286,6 +286,37 @@ def baca_usage(jendela="today", sekarang=None):
     return {"range": jendela, "sejak": int(batas), "total": total,
             "model": [dict(v, model=k) for k, v in model]}
 
+def baca_usage_terakhir(jumlah=15):
+    """N catatan usage terakhir dari ekor file (terbaru dulu).
+
+    Dibaca dari ekor 128 KB: file log sudah ~2 MB dan dipanggil tiap 5 detik
+    oleh dashboard, jadi tidak perlu memindai seluruh file.
+    """
+    try:
+        with USAGE_PATH.open("rb") as f:
+            f.seek(0, 2)
+            ukuran = f.tell()
+            f.seek(max(0, ukuran - 131072))
+            isi = f.read()
+    except Exception:
+        return []
+    out = []
+    for baris in isi.decode("utf-8", "replace").splitlines()[-jumlah:]:
+        try:
+            rec = json.loads(baris)
+        except Exception:
+            continue  # baris pertama potong (sebagian kalimat), atau baris rusak
+        if not isinstance(rec, dict):
+            continue
+        out.append({"ts": rec.get("ts"), "model": rec.get("model"),
+                    "upstream_model": rec.get("upstream_model"),
+                    "provider": rec.get("provider"),
+                    "input": _angka(rec.get("input")),
+                    "output": _angka(rec.get("output"))})
+    out.reverse()  # terbaru di atas
+    return out
+
+
 def muat_aturan(config, model, mode):
     """Aturan khusus satu model: rules/<model>.<chat|tools>.md (nama harus persis).
 
@@ -623,7 +654,17 @@ nav::-webkit-scrollbar{display:none}
 nav a{padding:14px 16px;font-size:14px;font-weight:600;color:var(--muted);text-decoration:none;border-bottom:2px solid transparent;white-space:nowrap;display:flex;align-items:center;gap:6px;transition:all .15s}
 nav a:hover{color:var(--tx)}
 nav a.active{color:var(--pri);border-bottom-color:var(--pri)}
-main{width:100%;max-width:1000px;margin:0 auto;padding:20px 16px 40px;flex:1}
+main{width:100%;max-width:1000px;margin:0 auto;padding:20px 16px 40px;flex:1;min-width:0}
+/* Sidebar kiri: menu pindah ke kolom tetap, isi di kanan */
+@media(min-width:900px){
+  body{display:grid;grid-template-columns:216px minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);grid-template-areas:"hdr hdr" "nav main"}
+  header{grid-area:hdr}
+  nav{grid-area:nav;flex-direction:column;overflow:visible;padding:14px 10px;gap:2px;border-right:1px solid var(--border);border-bottom:none;align-self:start;position:sticky;top:0}
+  nav a{padding:10px 12px;border-radius:var(--r2);border-bottom:none;border-left:3px solid transparent;font-size:13.5px}
+  nav a.active{background:#eff6ff;border-left-color:var(--pri)}
+  nav a:hover{background:var(--sub)}
+  main{grid-area:main;max-width:none;padding:22px 26px 48px}
+}
 .tc{display:none}.tc.active{display:block}
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--r3);padding:20px;margin-bottom:20px}
 .ct{font-size:18px;font-weight:700;letter-spacing:-.01em}
@@ -670,8 +711,61 @@ tr:last-child td{border-bottom:none}
 .stats{display:grid;gap:12px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr))}
 .stat{background:var(--sub);border:1px solid var(--border);border-radius:var(--r2);padding:14px}
 .stat .k{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--muted)}
-.stat .v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums}
+.stat .v{font-size:22px;font-weight:700;letter-spacing:-.02em;margin-top:4px;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stat .s{font-size:11px;color:var(--dim);margin-top:2px}
+/* Tabel rincian per model: desktop pakai tabel, HP pakai kartu bertumpuk */
+#usageModels{overflow-x:auto}
+.mobonly{display:none}
+.mrow{padding:12px 2px;border-bottom:1px solid var(--border)}
+.mrow:last-child{border-bottom:none}
+.mhead{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.mreq{font-size:11.5px;color:var(--muted)}
+.mgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px}
+.mk{display:block;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--dim)}
+.mv{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+@media(max-width:700px){
+  .tblonly{display:none}
+  .mobonly{display:block}
+  .stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .stat{padding:11px 12px}
+  .stat .v{font-size:17px;letter-spacing:-.01em}
+  .stat .s{font-size:10.5px;line-height:1.35}
+  .tal{white-space:nowrap}
+}
+@media(max-width:380px){.stat .v{font-size:16px}.stat{padding:10px 11px}}
+/* Kartu HP untuk tab Model Routes & Provider (pola sama dengan tab Usage) */
+.mcard{background:var(--sub);border:1px solid var(--border);border-radius:var(--r2);padding:12px;margin-bottom:10px;min-width:0;overflow-wrap:anywhere}
+.mcard:last-child{margin-bottom:0}
+#routesWrap,#providersWrap{overflow-x:auto;min-width:0}
+@media(max-width:700px){
+  #provForm .fc,#apiList .fc,#apiList input,#apiList select{width:100%;min-width:0;max-width:100%;box-sizing:border-box}
+  #apiList .abox{min-width:0}
+}
+.brainwrap{background:linear-gradient(180deg,#fbfdff,#f4f7fb);border:1px solid var(--border);border-radius:var(--r2);padding:2px 10px;overflow-x:auto}
+.brainwrap svg{display:block;width:100%;height:auto}
+@media(max-width:899px){.brainwrap svg{min-width:520px}}
+.br-link{fill:none;stroke:#cbd5e1;stroke-width:1.2}
+.br-link.on{stroke:var(--pri);stroke-width:1.8;stroke-dasharray:7 5;animation:brdash 1s linear infinite}
+@keyframes brdash{to{stroke-dashoffset:-12}}
+.br-halo{fill:none;stroke:#e6ecf4;stroke-width:1}
+.br-node{fill:#fff;stroke:#cbd5e1;stroke-width:1}
+.br-node.on{fill:#eff6ff;stroke:var(--pri);stroke-width:1.4}
+.br-name{font:600 11px 'Plus Jakarta Sans',system-ui,sans-serif;fill:var(--tx)}
+.br-name.on{fill:#1d4ed8}
+.br-cnt{font:500 9.5px 'JetBrains Mono',monospace;fill:var(--dim)}
+.br-core{fill:#eff6ff;stroke:#bfdbfe;stroke-width:1.4}
+.br-core-t{font:700 12px 'Plus Jakarta Sans',system-ui,sans-serif;fill:var(--tx);text-anchor:middle}
+.br-core-s{font:500 8.5px 'JetBrains Mono',monospace;fill:var(--muted);text-anchor:middle}
+.br-ico{fill:none;stroke:var(--pri);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.recentwrap{overflow:auto;border:1px solid var(--border);border-radius:var(--r2)}
+.recentwrap thead th{position:sticky;top:0;z-index:1}
+.row2{display:grid;gap:20px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch;margin-bottom:20px}
+.row2 .card{display:flex;flex-direction:column;margin-bottom:0}
+.brainwrap{flex:1;display:flex;align-items:center;justify-content:center}
+.recentwrap .tal{white-space:nowrap}
+.recentwrap td{padding:7px 10px;font-size:12.5px}
+.recentwrap th{padding:8px 10px}
+@media(max-width:1099px){.row2{grid-template-columns:minmax(0,1fr);margin-bottom:0}}
 
 @media(min-width:640px){.abf{grid-template-columns:2fr 110px 2fr}}
 </style>
@@ -762,6 +856,18 @@ tr:last-child td{border-bottom:none}
     <div class="stats" id="usageTotals">memuat...</div>
     <div style="margin-top:18px" id="usageModels">memuat...</div>
   </div>
+  <div class="row2">
+    <div class="card">
+      <div class="ct" style="margin-bottom:4px">AI Brain</div>
+      <div class="cs" style="margin-bottom:14px">Router di tengah, provider seimbang di kiri dan kanan. Angka di tiap kotak = jumlah route.</div>
+      <div class="brainwrap" id="brainWrap">memuat...</div>
+    </div>
+    <div class="card">
+      <div class="ct">Permintaan Terakhir</div>
+      <div class="cs">10 baris terakhir yang kelihatan, sisanya digeser di dalam kotak.</div>
+      <div class="recentwrap" id="recentWrap" style="margin-top:14px">memuat...</div>
+    </div>
+  </div>
 </section>
 
 <section id="state" class="tc">
@@ -839,22 +945,31 @@ async function loadRoutes(){
     const d=await api('/api/model-routes');
     const r=d.routes||{},ks=Object.keys(r);
     if(!ks.length){w.innerHTML='<div class="empty">Belum ada model route. Klik "Import dari Provider" untuk mulai.</div>';return;}
-    let h='<table><thead><tr><th>Alias</th><th>Provider</th><th>Upstream Model ID</th><th>Label</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
+    let h='<div class="tblonly"><table><thead><tr><th>Alias</th><th>Provider</th><th>Upstream Model ID</th><th>Label</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const a of ks.sort()){const v=r[a];
       const ctx=v.context_length?`<span style="color:var(--dim);font-size:11px">ctx ${v.context_length}</span>`:'';
-      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right;white-space:nowrap"><span id="rst-${esc(a)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek ketersediaan model via POST /chat (400=ga dilangganan, 402/429=kuota habis)" onclick="checkRouteConn('${esc(a)}')">⚡</button> <button class="btn bd bico" title="Hapus route" onclick="delRoute('${esc(a)}')">🗑️</button></td></tr>`;
+      h+=`<tr><td><span class="tal">${esc(a)}</span></td><td><b>${esc(v.provider)}</b></td><td><span class="mono">${esc(v.upstream_model)}</span></td><td style="color:var(--muted);font-size:12px">${esc(v.label||'')} ${ctx}</td><td style="text-align:right;white-space:nowrap"><span data-rst="${esc(a)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek ketersediaan model via POST /chat (400=ga dilangganan, 402/429=kuota habis)" onclick="checkRouteConn('${esc(a)}')">⚡</button> <button class="btn bd bico" title="Hapus route" onclick="delRoute('${esc(a)}')">🗑️</button></td></tr>`;
     }
-    h+='</tbody></table>';w.innerHTML=h;
+    h+='</tbody></table></div>';
+    h+='<div class="mobonly">';
+    for(const a of ks.sort()){const v=r[a];
+      const ctx=v.context_length?`<span style="color:var(--dim);font-size:11px">ctx ${v.context_length}</span>`:'';
+      h+=`<div class="mcard"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px"><span class="tal">${esc(a)}</span><span data-rst="${esc(a)}"></span></div><div style="font-size:12px;margin-bottom:4px"><span style="color:var(--muted)">Provider:</span> <b>${esc(v.provider)}</b></div><div style="font-size:12px;margin-bottom:4px"><span style="color:var(--muted)">Upstream:</span> <span class="mono" style="word-break:break-all">${esc(v.upstream_model)}</span></div><div style="color:var(--muted);font-size:12px;margin-bottom:8px">${esc(v.label||'')} ${ctx}</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn bs bsm" onclick="checkRouteConn('${esc(a)}')">⚡ Cek</button> <button class="btn bd bsm" onclick="delRoute('${esc(a)}')">🗑️ Hapus</button></div></div>`;
+    }
+    h+='</div>';
+    w.innerHTML=h;
   }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
 }
 
 async function checkRouteConn(alias){
-  const el=document.getElementById('rst-'+alias);
-  if(el) el.innerHTML='<span style="font-size:11px;color:var(--muted)">cek...</span>';
+  // badge cek bisa muncul dua kali (tabel desktop + kartu HP), jadi tulis ke semua
+  const els=[...document.querySelectorAll('[data-rst]')].filter(e=>e.dataset.rst===alias);
+  const tulis=html=>els.forEach(e=>{e.innerHTML=html;});
+  tulis('<span style="font-size:11px;color:var(--muted)">cek...</span>');
   try{
     const d=await api('/api/model-routes/'+encodeURIComponent(alias)+'/check');
     const res=d.results||[];
-    if(!res.length){if(el) el.innerHTML='<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>';return;}
+    if(!res.length){tulis('<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>');return;}
     const badges=res.map(r=>{
       const ok=r.ok;
       const code=r.status||(r.error?'ERR':'?');
@@ -863,9 +978,9 @@ async function checkRouteConn(alias){
       const title=esc((ok?'OK':('HTTP '+code))+(r.latency_ms?` (${r.latency_ms}ms)`:'')+(r.detail?`: ${r.detail}`:'')+(r.error?`: ${r.error}`:''));
       return `<span class="tag" style="background:${bg};color:${tx}" title="${title}">#${r.index+1}: ${code}</span>`;
     }).join(' ');
-    if(el) el.innerHTML=badges;
+    tulis(badges);
   }catch(e){
-    if(el) el.innerHTML=`<span class="tag ta" title="${esc(e.message)}">ERR</span>`;
+    tulis(`<span class="tag ta" title="${esc(e.message)}">ERR</span>`);
   }
 }
 async function delRoute(alias){
@@ -979,22 +1094,30 @@ async function loadProviders(){
   try{
     const d=await api('/api/providers');const list=d.providers||[];
     if(!list.length){w.innerHTML='<div class="empty">Belum ada provider.</div>';return;}
-    let h='<table><thead><tr><th>Nama</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
+    let h='<div class="tblonly"><table><thead><tr><th>Nama</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const p of list){
       const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
-      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><span id="pst-${esc(p.name)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></td></tr>`;
+      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><span data-pst="${esc(p.name)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></td></tr>`;
     }
-    h+='</tbody></table>';w.innerHTML=h;
+    h+='</tbody></table></div>';
+    h+='<div class="mobonly">';
+    for(const p of list){
+      const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono" style="word-break:break-all">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
+      h+=`<div class="mcard"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><b>${esc(p.name)}</b><span style="color:var(--dim);font-size:12px">${p.timeout_s||60}s</span></div><div style="margin-bottom:10px">${eps}</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span data-pst="${esc(p.name)}"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></div></div>`;
+    }
+    h+='</div>';
+    w.innerHTML=h;
   }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
 }
 
 async function checkProvConn(name){
-  const el=document.getElementById('pst-'+name);
-  if(el) el.innerHTML='<span style="font-size:11px;color:var(--muted)">cek...</span>';
+  const els=[...document.querySelectorAll('[data-pst]')].filter(e=>e.dataset.pst===name);
+  const tulis=html=>els.forEach(e=>{e.innerHTML=html;});
+  tulis('<span style="font-size:11px;color:var(--muted)">cek...</span>');
   try{
     const d=await api('/api/providers/'+encodeURIComponent(name)+'/check');
     const res=d.results||[];
-    if(!res.length){if(el) el.innerHTML='<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>';return;}
+    if(!res.length){tulis('<span class="tag" style="background:#f1f5f9;color:var(--muted)">no ep</span>');return;}
     const badges=res.map(r=>{
       const ok=r.ok;
       const code=r.status||(r.error?'ERR':'?');
@@ -1003,9 +1126,9 @@ async function checkProvConn(name){
       const title=esc((ok?'OK':('HTTP '+code))+(r.latency_ms?` (${r.latency_ms}ms)`:'')+(r.detail?`: ${r.detail}`:'')+(r.error?`: ${r.error}`:''));
       return `<span class="tag" style="background:${bg};color:${tx}" title="${title}">#${r.index+1}: ${code}</span>`;
     }).join(' ');
-    if(el) el.innerHTML=badges;
+    tulis(badges);
   }catch(e){
-    if(el) el.innerHTML=`<span class="tag ta" title="${esc(e.message)}">ERR</span>`;
+    tulis(`<span class="tag ta" title="${esc(e.message)}">ERR</span>`);
   }
 }
 async function delProv(name){
@@ -1053,18 +1176,116 @@ async function loadUsage(r){
       +statBox('Cache',cache,`baca ${fmtN(tt.cache_read)} · tulis ${fmtN(tt.cache_write)}`);
     const rows=d.model||[];
     if(!rows.length){m.innerHTML='<div class="empty">Belum ada data pada rentang ini.</div>';return;}
-    let h='<table><thead><tr><th>Model</th><th style="text-align:right">Permintaan</th><th style="text-align:right">Input</th><th style="text-align:right">Output</th><th style="text-align:right">Cache</th><th style="text-align:right">Total</th></tr></thead><tbody>';
+    let ht='<div class="tblonly"><table><thead><tr><th>Model</th><th style="text-align:right">Permintaan</th><th style="text-align:right">Input</th><th style="text-align:right">Output</th><th style="text-align:right">Cache</th><th style="text-align:right">Total</th></tr></thead><tbody>';
     // semua nilai lewat esc()/fmtN() sebelum masuk innerHTML
+    let hm='<div class="mobonly">';
     for(const r of rows){
-      h+=`<tr><td><span class="tal">${esc(r.model)}</span> <span style="color:var(--dim);font-size:11px">${esc(r.upstream||'')}</span></td>
+      const cache=(r.cache_read||0)+(r.cache_write||0);
+      ht+=`<tr><td><span class="tal">${esc(r.model)}</span> <span style="color:var(--dim);font-size:11px">${esc(r.upstream||'')}</span></td>
         <td style="text-align:right">${fmtN(r.permintaan)}</td>
         <td style="text-align:right">${fmtN(r.input)}</td>
         <td style="text-align:right">${fmtN(r.output)}</td>
-        <td style="text-align:right">${fmtN((r.cache_read||0)+(r.cache_write||0))}</td>
+        <td style="text-align:right">${fmtN(cache)}</td>
         <td style="text-align:right"><b>${fmtN(r.total)}</b></td></tr>`;
+      hm+=`<div class="mrow">
+        <div class="mhead"><span class="tal">${esc(r.model)}</span><span class="mreq">${fmtN(r.permintaan)} permintaan</span></div>
+        <div class="mgrid">
+          <div><span class="mk">Input</span><span class="mv">${fmtN(r.input)}</span></div>
+          <div><span class="mk">Output</span><span class="mv">${fmtN(r.output)}</span></div>
+          <div><span class="mk">Cache</span><span class="mv">${fmtN(cache)}</span></div>
+          <div><span class="mk">Total</span><span class="mv">${fmtN(r.total)}</span></div>
+        </div></div>`;
     }
-    h+='</tbody></table>';m.innerHTML=h;
+    m.innerHTML=ht+'</tbody></table></div>'+hm+'</div>';
   }catch(e){t.innerHTML=m.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+function relTime(ts){
+  const s=Math.max(0,Math.round(Date.now()/1000-Number(ts)));
+  if(!isFinite(s))return '-';
+  if(s<5)return 'baru saja';
+  if(s<60)return s+' dtk lalu';
+  const m=Math.floor(s/60);if(m<60)return m+' mnt lalu';
+  const h=Math.floor(m/60);if(h<24)return h+' jam lalu';
+  return Math.floor(h/24)+' hr lalu';
+}
+let recentCache=[];
+function renderRecent(){
+  const w=document.getElementById('recentWrap');
+  if(!recentCache.length){w.style.maxHeight='none';w.innerHTML='<div class="empty">Belum ada permintaan tercatat.</div>';return;}
+  let h='<table><thead><tr><th>Model</th><th style="text-align:right">In</th><th style="text-align:right">Out</th><th style="text-align:right">When</th></tr></thead><tbody>';
+  for(const r of recentCache){
+    h+=`<tr><td><span class="tal" title="${esc(r.upstream_model||r.model||'')} · ${esc(r.provider||'-')}">${esc(r.model||'?')}</span></td>
+      <td style="text-align:right">${fmtN(r.input)}</td>
+      <td style="text-align:right">${fmtN(r.output)}</td>
+      <td class="when" data-ts="${Number(r.ts)||0}" style="text-align:right;color:var(--muted);white-space:nowrap">${relTime(r.ts)}</td></tr>`;
+  }
+  w.innerHTML=h+'</tbody></table>';
+  // Kotak setinggi header + 10 baris; baris ke-11 dst digeser (scrollbar muncul sendiri).
+  const tbl=w.querySelector('table'), tb=tbl&&tbl.tBodies[0], baris=tb&&tb.rows[0];
+  if(baris){
+    const head=tbl.tHead?tbl.tHead.offsetHeight:0;
+    w.style.maxHeight=(head+baris.offsetHeight*10)+'px';
+  }
+}
+async function loadRecent(){
+  try{
+    const d=await api('/api/usage/recent?limit=30');
+    recentCache=d.recent||[];
+    renderRecent();
+    await loadBrain(new Set(recentCache.map(r=>r.provider).filter(Boolean)));
+  }catch(e){const w=document.getElementById('recentWrap');w.style.maxHeight='none';w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
+}
+async function loadBrain(aktif){
+  const w=document.getElementById('brainWrap');
+  try{
+    const [dp,dr]=await Promise.all([api('/api/providers'),api('/api/model-routes')]);
+    const provs=(dp.providers||[]).slice();
+    const routes=dr.routes||{};
+    const n_route={};
+    for(const v of Object.values(routes))n_route[v.provider]=(n_route[v.provider]||0)+1;
+    provs.sort((a,b)=>(n_route[b.name]||0)-(n_route[a.name]||0));
+    // Perencanaan desain dari glm-5-4 (14-12): hub di TENGAH dengan ikon otak,
+    // provider 3 kiri 3 kanan, pil sama lebar supaya kolom terasa seimbang,
+    // konektor elbow halus. Panggung 520x300 ~ 1:1 dengan lebar kartu.
+    const W=520,H=300,cx=W/2,cy=H/2;
+    const hw=112,hh=88,px=204,py=106;      // kotak hub
+    const pw=120,ph=30;                     // pil provider (lebar seragam)
+    const kXR=150,kXL=30;                   // tepi dalam pil: kiri 30..150, kanan 370..490
+    const barisY=[70,150,230];
+    const kiri=[],kanan=[];
+    provs.forEach((p,i)=>(i%2?kanan:kiri).push(p));
+    let links='',nodes='';
+    const taruh=(list,keKiri)=>{
+      list.forEach((p,i)=>{
+        const y=barisY[i]!==undefined?barisY[i]:cy;
+        const x=keKiri?kXL:W-kXL-pw;
+        const on=aktif&&aktif.has(p.name);
+        const x1=keKiri?px:px+hw;           // sisi hub tempat garis keluar
+        const xEnd=keKiri?kXR:W-kXR;        // tepi dalam pil
+        links+=`<path class="br-link${on?' on':''}" d="M${x1} ${cy} C${x1+(keKiri?-28:28)} ${cy} ${x1+(keKiri?-28:28)} ${y} ${xEnd} ${y}"/>`;
+        nodes+=`<rect class="br-node${on?' on':''}" x="${x}" y="${(y-ph/2).toFixed(1)}" width="${pw}" height="${ph}" rx="15"/>
+        <circle cx="${x+11}" cy="${y}" r="3" fill="${on?'#2563eb':'#cbd5e1'}"/>
+        <text class="br-name${on?' on':''}" x="${x+20}" y="${y+4}" text-anchor="start">${esc(p.name)}</text>
+        <text class="br-cnt" x="${x+pw-9}" y="${y+3.5}" text-anchor="end">${n_route[p.name]||0}</text>`;
+      });
+    };
+    taruh(kiri,true);
+    taruh(kanan,false);
+    w.innerHTML=`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="AI Brain dan provider terdaftar">
+      <ellipse class="br-halo" cx="${cx}" cy="${cy}" rx="${hw/2+22}" ry="${hh/2+16}"/>
+      ${links}
+      ${nodes}
+      <rect class="br-core" x="${px}" y="${py}" width="${hw}" height="${hh}" rx="16"/>
+      <g class="br-ico" transform="translate(${cx-15.4},${py+8}) scale(1.28)">
+        <path d="M12 6.4C10.6 5 8 5.2 6.9 7c-.7 1.1-.6 2.3-.1 3.2-.9.7-1.3 1.9-.9 3 .3.9 1.1 1.5 2 1.6.2 1.4 1.4 2.4 2.9 2.4.9 0 1.7-.4 2.2-1"/>
+        <path d="M12 6.4C13.4 5 16 5.2 17.1 7c.7 1.1.6 2.3.1 3.2.9.7 1.3 1.9.9 3-.3.9-1.1 1.5-2 1.6-.2 1.4-1.4 2.4-2.9 2.4-.9 0-1.7-.4-2.2-1"/>
+        <path d="M12 6.4v11.8"/>
+        <path d="M9 9.6c.8.6.8 1.6 0 2.2M15 9.6c-.8.6-.8 1.6 0 2.2"/>
+      </g>
+      <text class="br-core-t" x="${cx}" y="${py+66}">AI Brain</text>
+      <text class="br-core-s" x="${cx}" y="${py+80}">mini-router :20130</text>
+    </svg>`;
+  }catch(e){w.innerHTML=`<div style="color:var(--err-tx);font-size:13px">Gagal: ${esc(e.message)}</div>`;}
 }
 async function loadState(){
   const pre=document.getElementById('statePre');
@@ -1078,13 +1299,16 @@ async function checkHealth(){
 }
 (async()=>{
   addApiRow();
-  await checkHealth();await loadRoutes();await loadProviders();await loadLogs();await loadState();await loadUsage();
+  await checkHealth();await loadRoutes();await loadProviders();await loadLogs();await loadState();await loadUsage();await loadRecent();
   setInterval(()=>{
     checkHealth();
     if(autoLogs&&document.getElementById('logs').classList.contains('active'))loadLogs();
-    if(document.getElementById('usage').classList.contains('active'))loadUsage();
+    if(document.getElementById('usage').classList.contains('active')){loadUsage();loadRecent();}
     if(document.getElementById('state').classList.contains('active'))loadState();
   },5000);
+  setInterval(()=>{
+    document.querySelectorAll('#recentWrap td.when').forEach(td=>{td.textContent=relTime(td.dataset.ts);});
+  },1000);
 })();
 </script>
 </body>
@@ -1115,6 +1339,18 @@ class Router(BaseHTTPRequestHandler):
                 model_diminta = body_parsed.get("model")
             except Exception:
                 pass
+
+        # 1b. alias planner (mis. "auto"). Error apa pun -> jatuh ke jalur biasa.
+        pl = config.get("planner") or {}
+        if (pl.get("enabled") and model_diminta == pl.get("alias")
+                and path.endswith("/chat/completions")):
+            try:
+                if self._lewat_planner(config, pl, path, body_parsed):
+                    return
+            except Exception as e:
+                catat({"ts": time.time(), "path": path, "status": 0,
+                       "diminta": model_diminta, "alasan": "planner_error",
+                       "galat": str(e)[:600]})
 
         # 2. resolve alias -> provider + upstream_model
         prov_target    = None
@@ -1309,6 +1545,43 @@ class Router(BaseHTTPRequestHandler):
                "byte": total_byte, "provider": nama_provider,
                "api_index": api_digunakan, "non_stream": paksa, "wasit": wasit})
 
+    def _lewat_planner(self, config, pl, path, isi):
+        import planner
+
+        def panggil(alias, req):
+            rute = config["model_routes"][alias]
+            prov = cari_provider(config, rute["provider"])
+            up = rute.get("upstream_model", alias)
+            req = dict(req, model=up)
+            body = json.dumps(req).encode()
+            mode = "tools" if req.get("tools") else "chat"
+            aturan = muat_aturan(config, up, mode)
+            if aturan:
+                body, _ = sisipkan_aturan(body, aturan, config.get("rule_marker", "[[ADAPTER]]"))
+            timeout = max(prov.get("timeout_s", 60), 180)
+            status, data, served = self._panggil_api(prov["apis"][0], "POST", path, body, timeout)
+            u = ekstrak_usage(data)
+            if u:
+                catat_usage(dict(u, ts=time.time(), model=alias, upstream_model=up,
+                                 jawab=served, provider=prov.get("name"), stream=False))
+            return status, data
+
+        status, data, info = planner.jalankan(isi, pl, panggil)
+        tipe = "application/json"
+        if isi.get("stream"):
+            sse = jadi_sse(data, bool((isi.get("stream_options") or {}).get("include_usage")))
+            if not sse:
+                return False
+            data, tipe = sse, "text/event-stream"
+        self.send_response(status)
+        self.send_header("Content-Type", tipe)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        catat(dict(info, ts=time.time(), path=path, status=status,
+                   diminta=isi.get("model"), alasan="planner"))
+        return True
+
     def _panggil_api(self, api, method, path, body, timeout):
         parsed  = urlparse(api["base_url"])
         use_ssl = parsed.scheme == "https"
@@ -1396,6 +1669,13 @@ class Router(BaseHTTPRequestHandler):
         elif p == "/api/usage":
             q = parse_qs(urlparse(self.path).query)
             self._kirim_json(baca_usage((q.get("range") or ["today"])[0]))
+        elif p == "/api/usage/recent":
+            q = parse_qs(urlparse(self.path).query)
+            try:
+                n = max(1, min(100, int((q.get("limit") or ["15"])[0])))
+            except ValueError:
+                n = 15
+            self._kirim_json({"recent": baca_usage_terakhir(n)})
         elif p == "/api/state":
             self._kirim_json(baca_state())
         elif p == "/api/config":

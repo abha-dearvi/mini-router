@@ -58,15 +58,13 @@ systemctl --user enable --now mini-router.service
       "retry_on": [429, 500, 502, 503, 504]
     }
   ],
-  "inject_rules": true,
-  "rules_source": "~/.hermes/skills/prompt-adapter/SKILL.md",
-  "weak_models": ["mercury-3", "agnes-3.0-flash"]
+  "inject_rules": true
 }
 ```
 
 - `providers[].apis[]` — daftar API key untuk provider yang sama; dirotasi round-robin.
 - `retry_on` — HTTP status yang memicu fallback (default 429/5xx).
-- `inject_rules` + `weak_models` — suntik aturan sistem ke model lemah (fungsi vansproxy).
+- `inject_rules` — suntik aturan per model dari `rules/<model>.chat.md` (tanpa tools) atau `rules/<model>.tools.md` (bertools).
 
 ## Endpoint
 
