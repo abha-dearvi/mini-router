@@ -12,9 +12,12 @@ benar-benar menjawab. Python stdlib murni, tanpa dependensi.
   dirotasi, jadi 429 dari satu key tidak menghentikan layanan.
 - **Fallback** — API key gagal (status di `retry_on`) → coba key lain di provider yang
   sama → provider lain yang punya route model itu.
-- **Aturan per model** — `rules/<alias>.chat.md` (tanpa tools) dan
-  `rules/<alias>.tools.md` (bertools) disuntikkan ke pesan `system` untuk alias yang
-  punya berkasnya. Tidak ada berkas = tidak disuntik, dan alasannya dicatat di log.
+- **Prefix provider** — setiap provider punya `prefix` wajib; id model di `/v1/models`
+  berformat `prefix/nama-model` (mis. `agn/agnes-3.0-flash`), jadi model bernama sama dari
+  dua provider bisa hidup berdampingan dan providernya dipilih eksplisit.
+- **Aturan per model** — `rules/<upstream_model>.chat.md` (tanpa tools) dan
+  `rules/<upstream_model>.tools.md` (bertools) disuntikkan ke pesan `system` untuk model
+  yang punya berkasnya. Tidak ada berkas = tidak disuntik, dan alasannya dicatat di log.
 - **Planner opsional** — satu alias (default `auto`) bisa dijalankan dua tahap: model
   planner menyusun rencana, model worker mengerjakan. Gagal di mana pun → jatuh ke
   jalur biasa, bukan error ke client.
@@ -23,7 +26,7 @@ benar-benar menjawab. Python stdlib murni, tanpa dependensi.
 - **UI manajemen** — tambah provider, impor model, atur route, lihat log & pemakaian,
   bisa dibuka dari HP lewat tailnet.
 - **Sinkron ke Hermes** — `hermes_model_sync.py` menambahkan model baru ke snapshot
-  `custom_providers.mini_router` di `~/.hermes/config.yaml` (add-only, tidak menghapus).
+  `providers.mini_router` di `~/.hermes/config.yaml` (add-only, tidak menghapus).
 
 ## Arsitektur
 
@@ -73,6 +76,7 @@ sengaja tidak disalin ke sini supaya tidak ada dua versi yang berbeda).
   "providers": [
     {
       "name": "kenari",
+      "prefix": "ken",
       "apis": [
         { "base_url": "https://kenari.id/v1", "api_key": "KEY1", "auth_type": "bearer" },
         { "base_url": "https://kenari.id/v1", "api_key": "KEY2", "auth_type": "bearer" }
@@ -82,20 +86,21 @@ sengaja tidak disalin ke sini supaya tidak ada dua versi yang berbeda).
     }
   ],
   "model_routes": {
-    "glm-5-4": { "provider": "kenari", "upstream_model": "glm-5-4", "label": "glm-5-4", "context_length": 131072 },
-    "auto":    { "provider": "kenari", "upstream_model": "deepseek-v4-1-flash", "label": "auto" }
+    "ken/glm-5-4": { "provider": "kenari", "upstream_model": "glm-5-4", "label": "glm-5-4", "context_length": 131072 },
+    "ken/deepseek-v4-1-flash": { "provider": "kenari", "upstream_model": "deepseek-v4-1-flash", "label": "deepseek-v4-1-flash" }
   },
-  "planner": { "enabled": true, "alias": "auto", "planner": "glm-5-4", "worker": "deepseek-v4-1-flash", "max_calls": 2 }
+  "planner": { "enabled": true, "alias": "auto", "planner": "ken/glm-5-4", "worker": "ken/deepseek-v4-1-flash", "max_calls": 2 }
 }
 ```
 
 | Kunci | Arti |
 |---|---|
 | `bind` / `port` | Alamat dengar. `127.0.0.1` = lokal saja. `0.0.0.0` = terbuka — **router ini tidak punya autentikasi**, hanya aman di belakang firewall/tailnet. |
+| `providers[].prefix` | **Wajib.** Prefix id model di `/v1/models` dan kunci `model_routes` (`prefix/nama-model`). Huruf kecil, angka, `-`, `_`; unik antar provider; maks 32. Entri lama tanpa prefix diisi otomatis 3-4 huruf dari nama provider saat start. |
 | `providers[].apis[]` | Daftar key untuk provider yang sama, dirotasi round-robin. `auth_type`: `bearer` (Authorization: Bearer) atau `apikey` (X-API-Key). |
 | `providers[].timeout_s` | Timeout per request ke upstream (default 60). |
 | `providers[].retry_on` | Status yang memicu fallback (default 429 + 5xx). |
-| `model_routes` | alias → `{provider, upstream_model, label?, context_length?}`. Hanya alias di sini yang dilayani; alias tak dikenal dijawab 404, tidak di-fan-out ke semua provider. |
+| `model_routes` | alias berformat `prefix/nama-model` → `{provider, upstream_model, label?, context_length?}`. Hanya alias di sini yang dilayani; alias tak dikenal dijawab 404, tidak di-fan-out ke semua provider. Nama polos tanpa prefix masih diterima kalau hanya cocok ke satu route; kalau ambigu dijawab 404 + daftar kandidat. |
 | `inject_rules` | `true` = suntik aturan dari folder `rules/`. |
 | `rule_marker` | Penanda blok aturan (default `[[ADAPTER]]`), dipakai untuk anti-dobel. |
 | `non_stream_tool_models` | Daftar `upstream_model` yang tool-call streaming-nya rusak (argumen hilang, `finish_reason` kepagian). Untuk model di daftar ini, request bertools + stream diambil non-stream dari upstream lalu diubah router jadi SSE. |
@@ -106,12 +111,13 @@ sengaja tidak disalin ke sini supaya tidak ada dua versi yang berbeda).
 ## Aturan per model
 
 ```
-rules/<alias>.chat.md    # dipakai saat request TANPA tools
-rules/<alias>.tools.md   # dipakai saat request DENGAN tools
+rules/<upstream_model>.chat.md    # dipakai saat request TANPA tools
+rules/<upstream_model>.tools.md   # dipakai saat request DENGAN tools
 ```
 
-Nama berkas harus persis sama dengan alias. Kosong/tidak ada = tidak disuntik. Alasannya
-tercatat di `proxy-log.jsonl` pada field `alasan`:
+Nama berkas mengikuti `upstream_model` di route (kalau mengandung `/`, yang dipakai segmen
+terakhirnya), bukan alias berprefix. Kosong/tidak ada = tidak disuntik. Alasannya tercatat
+di `proxy-log.jsonl` pada field `alasan`:
 
 | `alasan` | Arti |
 |---|---|
@@ -124,7 +130,7 @@ tercatat di `proxy-log.jsonl` pada field `alasan`:
 | Endpoint | Fungsi |
 |---|---|
 | `POST /v1/chat/completions` | proxy ke upstream (streaming & non-streaming) |
-| `GET /v1/models` | daftar alias dari `model_routes` |
+| `GET /v1/models` | daftar model `prefix/nama-model` dari `model_routes` |
 | `GET /router/health` | health check (`ok`) |
 | `GET /` atau `/ui` | UI manajemen (provider, route, log, pemakaian, diagram) |
 | `GET /api/health` | status router (JSON) |
@@ -133,7 +139,7 @@ tercatat di `proxy-log.jsonl` pada field `alasan`:
 | `GET /api/providers/<nama>/import-models` | tarik `/v1/models` upstream untuk dipilih |
 | `GET /api/providers/<nama>/check` | cek ketersediaan provider |
 | `GET /api/model-routes` · `POST /api/model-routes` · `DELETE /api/model-routes/<alias>` | kelola route |
-| `GET /api/model-routes/<alias>/check` | cek model via `POST /chat` (400 = tidak dilangganan, 402/429 = kuota habis) |
+| `GET /api/model-routes/<alias>/check` | cek model via `POST /chat` (400 = tidak dilangganan, 402/429 = kuota habis). Alias berprefix perlu URL-encode (`%2F`) |
 | `GET /api/logs` | 200 baris log terakhir |
 | `GET /api/state` | state round-robin |
 | `GET /api/usage?range=today\|24h\|7d\|30d` | agregat token |
@@ -146,14 +152,14 @@ membalas 404 dulu tercatat sebagai kegagalan key dan membanjiri log.
 ## Pakai dari app lain
 
 Daftarkan sebagai provider OpenAI-compatible dengan base_url
-`http://127.0.0.1:20130/v1` (atau `http://<ip-tailnet>:20130/v1`), model = alias dari
-`model_routes`. Tidak ada API key di sisi router; isi apa saja.
+`http://127.0.0.1:20130/v1` (atau `http://<ip-tailnet>:20130/v1`), model = id dari
+`/v1/models` (format `prefix/nama-model`). Tidak ada API key di sisi router; isi apa saja.
 
 ```bash
 # contoh Hermes
-hermes config set custom_providers.mini_router.base_url 'http://127.0.0.1:20130/v1'
-hermes config set custom_providers.mini_router.api_key 'x'
-hermes config set custom_providers.mini_router.models.auto {}
+hermes config set providers.mini_router.api 'http://127.0.0.1:20130/v1'
+hermes config set providers.mini_router.api_key 'x'
+hermes config set providers.mini_router.default_model 'ken/glm-5-4'
 ```
 
 `hermes_model_sync.py` menjaga daftar model di config Hermes tetap mengikuti router:

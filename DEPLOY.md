@@ -36,12 +36,13 @@ Yang wajib diisi/disesuaikan:
 
 | Field | Keterangan |
 |---|---|
+| `providers[].prefix` | **Wajib.** Prefix id model di `/v1/models` (`prefix/nama-model`), mis. `ken`. Huruf kecil/angka/`-`/`_`, unik antar provider. Entri lama tanpa prefix diisi otomatis 3-4 huruf dari nama provider saat start. |
 | `providers[].apis[].base_url` | Endpoint upstream, mis. `https://kenari.id/v1` |
 | `providers[].apis[].api_key` | **Key asli.** Placeholder `ISI_...` tidak akan bekerja. |
 | `providers[].apis[].auth_type` | `bearer` (Authorization: Bearer) atau `apikey` (X-API-Key) |
 | `providers[].timeout_s` | default 60 detik |
 | `providers[].retry_on` | default `[429,500,502,503,504]` |
-| `model_routes` | alias → `{provider, upstream_model, label, context_length}`. **Hanya alias di sini yang dilayani**; alias lain dijawab 404 (tidak di-fan-out ke semua provider). |
+| `model_routes` | alias berformat `prefix/nama-model` → `{provider, upstream_model, label, context_length}`. **Hanya alias di sini yang dilayani**; alias lain dijawab 404 (tidak di-fan-out ke semua provider). Nama polos tanpa prefix masih diterima kalau cocok ke satu route; kalau ambigu 404 + daftar kandidat. |
 | `bind` | `127.0.0.1` = lokal saja; `0.0.0.0` = terbuka dan router ini **tanpa autentikasi**, hanya kalau ada firewall/tailnet di depan |
 | `port` | default `20130` |
 | `inject_rules` | `true` = suntik aturan dari `rules/` |
@@ -156,6 +157,7 @@ Cek dulu log hening beberapa menit.
 | `[Errno 98] Address already in use` | port 20130 dipakai | ganti `port`, atau matikan proses lama (`ss -ltnp \| grep 20130`) |
 | health ok tapi chat 502 | key salah / provider down | cek `status` dan `galat` di `proxy-log.jsonl`, perbaiki `api_key`/`base_url` |
 | chat 404 `model tidak dikenal` | alias tidak ada di `model_routes` | tambah route lewat UI atau `POST /api/model-routes` |
+| chat 404 `model ambigu` | nama model sama ada di lebih dari satu provider | panggil dengan `prefix/nama-model` (lihat `GET /v1/models`) |
 | `disuntik: false, alasan: tanpa_aturan` | tidak ada `rules/<alias>.chat.md` | buat berkasnya; nama harus persis sama dengan alias |
 | `ModuleNotFoundError` | ada dependensi pip? | tidak seharusnya — router stdlib murni |
 | service mati setelah SSH putus | `linger` belum aktif | `sudo loginctl enable-linger USER` |

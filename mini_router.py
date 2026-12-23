@@ -42,28 +42,176 @@ def simpan_config(config):
     CONFIG_PATH.write_text(json.dumps(config, indent=2, ensure_ascii=False))
 
 # ---------------------------------------------------------------------------
+# Prefix provider: setiap model di /v1/models bernama "prefix/nama-model"
+# ---------------------------------------------------------------------------
+
+PREFIX_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+
+
+def _kandidat_prefix(nama):
+    """Kandidat prefix 3-4 huruf dari nama provider, urut dari yang paling alami."""
+    dasar = re.sub(r"[^a-z0-9]", "", str(nama or "").lower()) or "prov"
+    kandidat = []
+    for n in (3, 4):
+        k = dasar[:n]
+        if k and k not in kandidat:
+            kandidat.append(k)
+    akar = dasar[:3] if len(dasar) >= 3 else dasar
+    for i in range(1, 1000):
+        k = f"{akar}{i}"
+        if len(k) <= 4 and k not in kandidat:
+            kandidat.append(k)
+    return kandidat
+
+
+def validasi_prefix(prefix):
+    p = str(prefix or "").strip().lower()
+    if not p:
+        raise ValueError("prefix wajib diisi")
+    if not PREFIX_RE.match(p):
+        raise ValueError("prefix hanya boleh huruf kecil, angka, '-' atau '_' (maks 32, tanpa '/' atau spasi)")
+    return p
+
+
+def prefix_dari(prov):
+    """Prefix provider; kalau entri lama belum punya prefix, turunkan dari nama."""
+    if not isinstance(prov, dict):
+        return ""
+    p = str(prov.get("prefix") or "").strip().lower()
+    if p:
+        return p
+    k = _kandidat_prefix(prov.get("name", ""))
+    return k[0] if k else "prov"
+
+
+def pastikan_prefix(config):
+    """Lengkapi prefix provider yang belum punya + beri prefix pada kunci model_routes.
+
+    Idempoten: return True hanya kalau ada yang diubah.
+    """
+    berubah = False
+    providers = config.get("providers", [])
+    terpakai = set()
+    # 1. prefix yang sudah diisi: normalisasi + buang duplikat
+    for p in providers:
+        pfx = str(p.get("prefix") or "").strip().lower()
+        if not pfx:
+            continue
+        try:
+            pfx = validasi_prefix(pfx)
+        except ValueError:
+            pfx = ""
+        if not pfx or pfx in terpakai:
+            if p.get("prefix") is not None:
+                p.pop("prefix", None)
+                berubah = True
+            continue
+        if p.get("prefix") != pfx:
+            p["prefix"] = pfx
+            berubah = True
+        terpakai.add(pfx)
+    # 2. provider tanpa prefix: generate 3-4 huruf dari nama, unik
+    for p in providers:
+        if p.get("prefix"):
+            continue
+        for k in _kandidat_prefix(p.get("name", "")):
+            if k not in terpakai:
+                p["prefix"] = k
+                terpakai.add(k)
+                berubah = True
+                break
+    # 3. kunci model_routes ikut berprefix (prefix/alias)
+    routes = config.get("model_routes")
+    if isinstance(routes, dict):
+        baru = {}
+        for alias, r in routes.items():
+            prov = cari_provider(config, (r or {}).get("provider"))
+            pfx = prefix_dari(prov)
+            target = alias
+            if pfx and not alias.startswith(pfx + "/"):
+                target = f"{pfx}/{alias}"
+            if target in baru:
+                print(f"PERINGATAN: alias '{alias}' bentrok dengan '{target}', dibiarkan nama lama",
+                      file=sys.stderr)
+                target = alias
+                if target in baru:
+                    target = f"{alias}__{len(baru)}"
+            if target != alias:
+                berubah = True
+            baru[target] = r
+        config["model_routes"] = baru
+    return berubah
+
+# ---------------------------------------------------------------------------
 # Provider helpers
 # ---------------------------------------------------------------------------
 
+def _ganti_prefix_route(config, nama_provider, prefix_lama, prefix_baru):
+    """Sesudah prefix provider berubah: ganti prefix di kunci model_routes provider itu."""
+    routes = config.get("model_routes") or {}
+    baru = {}
+    ganti = {}
+    for alias, r in routes.items():
+        if (r or {}).get("provider") != nama_provider:
+            baru[alias] = r
+            continue
+        if prefix_baru and alias.startswith(prefix_baru + "/"):
+            target = alias
+        else:
+            sisa = alias
+            if prefix_lama and alias.startswith(prefix_lama + "/"):
+                sisa = alias[len(prefix_lama) + 1:]
+            elif "/" in alias and not (prefix_lama and alias.startswith(prefix_lama + "/")):
+                # alias sudah membawa prefix lain/segmen lain: biarkan utuh, tambal prefix baru
+                sisa = alias
+            target = f"{prefix_baru}/{sisa}" if prefix_baru else sisa
+        if target in baru and target != alias:
+            raise ValueError(f"alias '{target}' sudah dipakai route lain; pilih prefix lain")
+        baru[target] = r
+        if target != alias:
+            ganti[alias] = target
+    config["model_routes"] = baru
+    if ganti:
+        pl = config.get("planner")
+        if isinstance(pl, dict):
+            for k in ("worker", "planner", "alias"):
+                if pl.get(k) in ganti:
+                    pl[k] = ganti[pl[k]]
+    return ganti
+
+
 def simpan_provider(data):
     config = muat_config()
-    nama = data.get("name")
+    nama = str(data.get("name") or "").strip()
     if not nama:
         raise ValueError("name wajib diisi")
+    prefix = validasi_prefix(data.get("prefix"))
+    providers = config.setdefault("providers", [])
+    lama = next((p for p in providers if p.get("name") == nama), None)
+    for p in providers:
+        if p is lama:
+            continue
+        if prefix_dari(p) == prefix:
+            raise ValueError(f"prefix '{prefix}' sudah dipakai provider '{p.get('name')}'")
     entri = {
         "name":      nama,
+        "prefix":    prefix,
         "apis":      data.get("apis", []),
         "timeout_s": int(data.get("timeout_s", 60)),
         "retry_on":  data.get("retry_on", [429, 500, 502, 503, 504]),
     }
-    providers = config.setdefault("providers", [])
-    for i, p in enumerate(providers):
-        if p.get("name") == nama:
-            providers[i] = entri
-            simpan_config(config)
-            return
-    providers.append(entri)
+    ganti = {}
+    if lama is not None:
+        prefix_lama = lama.get("prefix") or prefix_dari(lama)
+        if prefix_lama != prefix:
+            ganti = _ganti_prefix_route(config, nama, prefix_lama, prefix)
+        providers[providers.index(lama)] = entri
+    else:
+        providers.append(entri)
     simpan_config(config)
+    if ganti:
+        _webhook_hermes_sync()
+    return ganti
 
 def hapus_provider(nama):
     config = muat_config()
@@ -108,10 +256,59 @@ def _webhook_hermes_sync():
     except Exception:
         pass
 
+def normalisasi_alias(config, alias, prov):
+    """Alias route selalu berformat 'prefix/nama-model' sesuai prefix provider-nya."""
+    alias = str(alias or "").strip()
+    if not alias:
+        raise ValueError("alias wajib diisi")
+    pfx = prefix_dari(prov)
+    if not pfx:
+        raise ValueError("provider belum punya prefix")
+    if alias.startswith(pfx + "/"):
+        return alias
+    for p in config.get("providers", []):
+        lp = prefix_dari(p)
+        if lp and lp != pfx and alias.startswith(lp + "/"):
+            raise ValueError(
+                f"alias '{alias}' memakai prefix '{lp}' milik provider '{p.get('name')}'; "
+                f"provider ini berprefix '{pfx}'")
+    return f"{pfx}/{alias}"
+
+
+def resolve_route(config, nama):
+    """Cari route dari nama yang diminta client.
+
+    Return (kunci_alias, route_info, daftar_ambigu).
+    Exact match dulu ('prefix/nama-model'); kalau tidak ada dan nama tanpa prefix,
+    boleh cocok ke SATU route yang akhiran namanya sama (kompatibilitas nama lama).
+    """
+    routes = config.get("model_routes", {}) or {}
+    if not nama:
+        return None, None, []
+    if nama in routes:
+        return nama, routes[nama], []
+    if "/" not in nama:
+        cocok = [k for k in routes if k.rsplit("/", 1)[-1] == nama]
+        if len(cocok) == 1:
+            return cocok[0], routes[cocok[0]], []
+        if len(cocok) > 1:
+            return None, None, sorted(cocok)
+    else:
+        pfx, sisa = nama.split("/", 1)
+        for k, r in routes.items():
+            if "/" not in k and k == sisa:
+                prov = cari_provider(config, (r or {}).get("provider"))
+                if prefix_dari(prov) == pfx:
+                    return k, r, []
+    return None, None, []
+
+
 def simpan_route(alias, provider_name, upstream_model, label="", context_length=None):
     config = muat_config()
-    if not cari_provider(config, provider_name):
+    prov = cari_provider(config, provider_name)
+    if not prov:
         raise ValueError(f"provider '{provider_name}' tidak ditemukan")
+    alias = normalisasi_alias(config, alias, prov)
     # Merge semantics: mulai dari entri yang sudah ada, lalu override field
     # yang benar-benar diberikan. Supaya re-import / re-save TIDAK menghapus
     # context_length (atau label) yang sudah di-set sebelumnya.
@@ -846,7 +1043,7 @@ tr:last-child td{border-bottom:none}
 <section id="models" class="tc active">
   <div class="card">
     <div style="display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:18px;flex-wrap:wrap;gap:10px">
-      <div><div class="ct">Model Routes</div><div class="cs">Alias yang dipanggil client &rarr; provider + upstream model ID asli</div></div>
+      <div><div class="ct">Model Routes</div><div class="cs">Alias yang dipanggil client (format prefix/nama-model) &rarr; provider + upstream model ID asli</div></div>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
         <button class="btn bok" onclick="openImport()">Import dari Provider</button>
         <button class="btn bp bsm" onclick="openAddManual()">+ Tambah Manual</button>
@@ -863,6 +1060,7 @@ tr:last-child td{border-bottom:none}
     <div style="display:grid;gap:14px;margin-bottom:14px">
       <div style="display:grid;gap:14px" id="provForm">
         <div class="fg"><label class="fl">Nama Provider</label><input type="text" id="pName" class="fc" placeholder="misal: agnes, vansrouter"></div>
+        <div class="fg"><label class="fl">Prefix Model (wajib)</label><input type="text" id="pPrefix" class="fc" placeholder="misal: agn (dipakai di id model: prefix/nama-model)" maxlength="32"></div>
         <div class="fg"><label class="fl">Timeout (detik)</label><input type="number" id="pTimeout" class="fc" value="60" min="5" max="300"></div>
       </div>
     </div>
@@ -957,7 +1155,7 @@ tr:last-child td{border-bottom:none}
   <div class="modal">
     <div class="mh"><span class="mt">Tambah Route Manual</span><button class="btn bs bsm" onclick="closeM('manualModal')">x</button></div>
     <div class="mb" style="display:flex;flex-direction:column;gap:12px">
-      <div class="fg"><label class="fl">Alias (dipanggil client)</label><input type="text" id="mAlias" class="fc" placeholder="misal: agnes, gpt-cepat"></div>
+      <div class="fg"><label class="fl">Nama Model (alias, dipanggil client)</label><input type="text" id="mAlias" class="fc" placeholder="misal: deepseek-v4-1-flash"><div class="cs" id="mAliasHint">Prefix provider ditambahkan otomatis.</div></div>
       <div class="fg"><label class="fl">Provider</label><select class="fc" id="mProv"></select></div>
       <div class="fg"><label class="fl">Upstream Model ID (nama asli di provider)</label><input type="text" id="mUpstream" class="fc" placeholder="misal: agn/agnes-3.0-flash"></div>
       <div class="fg"><label class="fl">Label (opsional)</label><input type="text" id="mLabel" class="fc" placeholder="misal: Agnes 3.0 Flash"></div>
@@ -973,7 +1171,7 @@ tr:last-child td{border-bottom:none}
 <div class="toast" id="toast"></div>
 
 <script>
-let autoLogs=true, modelsCache=[];
+let autoLogs=true, modelsCache=[], provPrefix={};
 function showTab(id){
   document.querySelectorAll('.tc').forEach(s=>s.classList.remove('active'));
   document.querySelectorAll('nav a').forEach(a=>a.classList.remove('active'));
@@ -1045,7 +1243,8 @@ async function openImport(){
   const sel=document.getElementById('impProv');
   sel.innerHTML='<option value="">-- pilih --</option>';
   const d=await api('/api/providers');
-  for(const p of (d.providers||[])) sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}</option>`;
+  provPrefix={};
+  for(const p of (d.providers||[])){provPrefix[p.name]=p.prefix||'';sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}${p.prefix?' ('+esc(p.prefix)+')':''}</option>`;}
   document.getElementById('impList').innerHTML='';
   document.getElementById('impStatus').textContent='';
   document.getElementById('impSearch').style.display='none';
@@ -1060,7 +1259,8 @@ async function fetchModels(){
   try{
     const d=await api('/api/providers/'+encodeURIComponent(pname)+'/import-models');
     modelsCache=d.models||[];
-    st.textContent=modelsCache.length+' model tersedia';
+    const pref=provPrefix[pname]||'';
+    st.textContent=modelsCache.length+' model tersedia'+(pref?' · alias jadi '+pref+'/<model>':'');
     sr.style.display='';sr.value='';
     renderModels(modelsCache);
   }catch(e){st.textContent='Gagal: '+e.message;modelsCache=[];}
@@ -1080,13 +1280,15 @@ async function doImport(){
   const checked=[...document.querySelectorAll('#impList input[type=checkbox]:checked')];
   if(!checked.length){toast('Pilih minimal 1 model',false);return;}
   const ctx=document.getElementById('impCtx').value.trim();
+  const pref=provPrefix[pname]||'';
   let ok=0,fail=0;
   for(const cb of checked){
     const um=cb.value;
-    const payload={alias:um,provider:pname,upstream_model:um,label:um};
+    const alias=(pref && !um.startsWith(pref+'/'))?pref+'/'+um:um;
+    const payload={alias,provider:pname,upstream_model:um,label:um};
     if(ctx) payload.context_length=parseInt(ctx,10);
     try{await api('/api/model-routes',{method:'POST',body:JSON.stringify(payload)});ok++;}
-    catch(e){fail++;}
+    catch(e){fail++;toast('Gagal: '+e.message,false);}
   }
   closeM('importModal');await loadRoutes();
   toast(`${ok} model ditambahkan${fail?' ('+fail+' gagal)':''}`);
@@ -1095,7 +1297,12 @@ async function doImport(){
 async function openAddManual(){
   const sel=document.getElementById('mProv');sel.innerHTML='';
   const d=await api('/api/providers');
-  for(const p of (d.providers||[])) sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}</option>`;
+  provPrefix={};
+  for(const p of (d.providers||[])){provPrefix[p.name]=p.prefix||'';sel.innerHTML+=`<option value="${esc(p.name)}">${esc(p.name)}${p.prefix?' ('+esc(p.prefix)+')':''}</option>`;}
+  const el=document.getElementById('mProv');
+  const pfx=provPrefix[el.value]||'';
+  document.getElementById('mAliasHint').textContent=pfx?`Prefix provider: ${pfx}/`:'Prefix provider ditambahkan otomatis.';
+  if(el) el.onchange=()=>{const p=provPrefix[el.value]||'';document.getElementById('mAliasHint').textContent=p?`Prefix provider: ${p}/`:'Prefix provider ditambahkan otomatis.';};
   document.getElementById('mAlias').value='';
   document.getElementById('mUpstream').value='';
   document.getElementById('mLabel').value='';
@@ -1103,12 +1310,14 @@ async function openAddManual(){
   document.getElementById('manualModal').classList.add('open');
 }
 async function doAddManual(){
-  const alias=document.getElementById('mAlias').value.trim();
+  const aliasInput=document.getElementById('mAlias').value.trim();
   const prov=document.getElementById('mProv').value;
   const up=document.getElementById('mUpstream').value.trim();
   const label=document.getElementById('mLabel').value.trim();
   const ctx=document.getElementById('mCtx').value.trim();
-  if(!alias||!prov||!up){toast('Alias, provider, upstream model wajib diisi',false);return;}
+  if(!aliasInput||!prov||!up){toast('Nama model, provider, upstream model wajib diisi',false);return;}
+  const pref=provPrefix[prov]||'';
+  const alias=(pref && !aliasInput.startsWith(pref+'/'))?pref+'/'+aliasInput:aliasInput;
   const payload={alias,provider:prov,upstream_model:up,label:label||up};
   if(ctx) payload.context_length=parseInt(ctx,10);
   try{await api('/api/model-routes',{method:'POST',body:JSON.stringify(payload)});closeM('manualModal');await loadRoutes();toast('Route '+alias+' ditambahkan');}
@@ -1134,11 +1343,13 @@ function getApiRows(){
 }
 async function saveProvider(){
   const name=document.getElementById('pName').value.trim();
+  const prefix=document.getElementById('pPrefix').value.trim().toLowerCase();
   const timeout=parseInt(document.getElementById('pTimeout').value||'60',10);
   const apis=getApiRows();
   if(!name){toast('Nama provider wajib!',false);return;}
+  if(!prefix){toast('Prefix provider wajib diisi!',false);return;}
   if(!apis.length){toast('Tambahkan minimal 1 endpoint!',false);return;}
-  try{await api('/api/providers',{method:'POST',body:JSON.stringify({name,timeout_s:timeout,apis,retry_on:[429,500,502,503,504]})});await loadProviders();toast('Provider '+name+' tersimpan');}
+  try{await api('/api/providers',{method:'POST',body:JSON.stringify({name,prefix,timeout_s:timeout,apis,retry_on:[429,500,502,503,504]})});await loadProviders();await loadRoutes();toast('Provider '+name+' tersimpan');}
   catch(e){toast('Gagal: '+e.message,false);}
 }
 async function loadProviders(){
@@ -1146,16 +1357,16 @@ async function loadProviders(){
   try{
     const d=await api('/api/providers');const list=d.providers||[];
     if(!list.length){w.innerHTML='<div class="empty">Belum ada provider.</div>';return;}
-    let h='<div class="tblonly"><table><thead><tr><th>Nama</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
+    let h='<div class="tblonly"><table><thead><tr><th>Nama</th><th>Prefix</th><th>Endpoints</th><th>Timeout</th><th style="text-align:right">Aksi</th></tr></thead><tbody>';
     for(const p of list){
       const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
-      h+=`<tr><td><b>${esc(p.name)}</b></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><span data-pst="${esc(p.name)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></td></tr>`;
+      h+=`<tr><td><b>${esc(p.name)}</b></td><td><span class="tal">${esc(p.prefix||'-')}</span></td><td>${eps}</td><td>${p.timeout_s||60}s</td><td style="text-align:right;white-space:nowrap"><span data-pst="${esc(p.name)}" style="margin-right:6px"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></td></tr>`;
     }
     h+='</tbody></table></div>';
     h+='<div class="mobonly">';
     for(const p of list){
       const eps=(p.apis||[]).map(a=>`<div style="font-size:12px;margin-bottom:4px"><span class="tag ${a.auth_type==='bearer'?'tb':'ta'}">${esc(a.auth_type||'bearer')}</span> <span class="mono" style="word-break:break-all">${esc(a.base_url)}</span> <span style="color:var(--dim)">${mask(a.api_key)}</span></div>`).join('');
-      h+=`<div class="mcard"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><b>${esc(p.name)}</b><span style="color:var(--dim);font-size:12px">${p.timeout_s||60}s</span></div><div style="margin-bottom:10px">${eps}</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span data-pst="${esc(p.name)}"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></div></div>`;
+      h+=`<div class="mcard"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px"><span><b>${esc(p.name)}</b> <span class="tal">${esc(p.prefix||'-')}</span></span><span style="color:var(--dim);font-size:12px">${p.timeout_s||60}s</span></div><div style="margin-bottom:10px">${eps}</div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span data-pst="${esc(p.name)}"></span><button class="btn bs bico" title="Cek koneksi provider" onclick="checkProvConn('${esc(p.name)}')">⚡</button> <button class="btn bs bico" title="Ubah provider" onclick="editProv('${esc(p.name)}')">✏️</button> <button class="btn bd bico" title="Hapus provider" onclick="delProv('${esc(p.name)}')">🗑️</button></div></div>`;
     }
     h+='</div>';
     w.innerHTML=h;
@@ -1191,7 +1402,9 @@ async function delProv(name){
 async function editProv(name){
   try{
     const d=await api('/api/providers');const p=(d.providers||[]).find(x=>x.name===name);if(!p)return;
-    document.getElementById('pName').value=p.name;document.getElementById('pTimeout').value=p.timeout_s||60;
+    document.getElementById('pName').value=p.name;
+    document.getElementById('pPrefix').value=p.prefix||'';
+    document.getElementById('pTimeout').value=p.timeout_s||60;
     const box=document.getElementById('apiList');box.innerHTML='';for(const a of (p.apis||[])) addApiRow(a);
     showTab('providers');window.scrollTo({top:0,behavior:'smooth'});toast('Edit provider '+name);
   }catch(e){toast('Gagal',false);}
@@ -1379,7 +1592,6 @@ class Router(BaseHTTPRequestHandler):
     def _teruskan(self, method, path, body=None):
         config    = muat_config()
         state     = baca_state()
-        routes    = config.get("model_routes", {})
         providers = config.get("providers", [])
 
         # 1. baca model yang diminta client
@@ -1407,7 +1619,7 @@ class Router(BaseHTTPRequestHandler):
         # 2. resolve alias -> provider + upstream_model
         prov_target    = None
         upstream_model = model_diminta
-        route_info     = routes.get(model_diminta) if model_diminta else None
+        alias_route, route_info, ambigu = resolve_route(config, model_diminta)
 
         if route_info:
             prov_target    = cari_provider(config, route_info["provider"])
@@ -1417,10 +1629,17 @@ class Router(BaseHTTPRequestHandler):
             # hanya alias yang terdaftar di GET /v1/models yang dilayani. Tanpa ini,
             # nama model dari app lain (mis. agness/agnes-3.0-flash milik vansproxy)
             # ikut diteruskan ke SEMUA provider dan membanjiri log/dashboard mereka.
-            pesan = json.dumps(
-                {"error": f"model tidak dikenal: {model_diminta}",
-                 "note": "mini-router hanya melayani alias di GET /v1/models"},
-                ensure_ascii=False).encode()
+            if ambigu:
+                pesan = json.dumps(
+                    {"error": f"model ambigu: {model_diminta}",
+                     "note": "nama yang sama ada di beberapa provider; pakai prefix/nama-model",
+                     "kandidat": ambigu},
+                    ensure_ascii=False).encode()
+            else:
+                pesan = json.dumps(
+                    {"error": f"model tidak dikenal: {model_diminta}",
+                     "note": "mini-router hanya melayani alias di GET /v1/models"},
+                    ensure_ascii=False).encode()
             self.send_response(404)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(pesan)))
@@ -1428,7 +1647,7 @@ class Router(BaseHTTPRequestHandler):
             self.wfile.write(pesan)
             catat({"ts": time.time(), "path": path, "status": 404,
                    "diminta": model_diminta, "upstream_model": upstream_model,
-                   "jawab": None, "alasan": "model_tanpa_route"})
+                   "jawab": None, "alasan": "model_ambigu" if ambigu else "model_tanpa_route"})
             return
 
         # 3. rewrite body: ganti "model" ke upstream_model
@@ -1608,8 +1827,14 @@ class Router(BaseHTTPRequestHandler):
         import planner
 
         def panggil(alias, req):
-            rute = config["model_routes"][alias]
+            _, rute, ambigu = resolve_route(config, alias)
+            if not rute:
+                raise ValueError(
+                    f"route planner '{alias}' tidak ditemukan"
+                    + (f" (ambigu: {', '.join(ambigu)})" if ambigu else ""))
             prov = cari_provider(config, rute["provider"])
+            if not prov:
+                raise ValueError(f"provider '{rute['provider']}' tidak ditemukan")
             up = rute.get("upstream_model", alias)
             req = dict(req, model=up)
             body = json.dumps(req).encode()
@@ -1822,8 +2047,11 @@ class Router(BaseHTTPRequestHandler):
 
     def _handle_save_provider(self, body):
         try:
-            simpan_provider(json.loads(body) if body else {})
-            self._kirim_json({"ok": True, "note": "aktif langsung"})
+            ganti = simpan_provider(json.loads(body) if body else {})
+            note = "aktif langsung"
+            if ganti:
+                note = f"aktif langsung; {len(ganti)} alias model ikut diganti prefixnya"
+            self._kirim_json({"ok": True, "note": note, "renamed": ganti})
         except Exception as e:
             self._kirim_json({"error": str(e)}, 400)
 
@@ -1853,10 +2081,12 @@ class Router(BaseHTTPRequestHandler):
 
     def _handle_check_route(self, alias):
         config = muat_config()
-        routes = config.get("model_routes", {})
-        r_info = routes.get(alias)
+        kunci, r_info, ambigu = resolve_route(config, alias)
         if not r_info:
-            self._kirim_json({"error": "route tidak ditemukan"}, 404)
+            if ambigu:
+                self._kirim_json({"error": f"route ambigu: {alias}; pakai prefix: {', '.join(ambigu)}"}, 400)
+            else:
+                self._kirim_json({"error": "route tidak ditemukan"}, 404)
             return
         prov_name = r_info.get("provider")
         prov = cari_provider(config, prov_name)
@@ -1866,9 +2096,9 @@ class Router(BaseHTTPRequestHandler):
         # Cek KETERSEDIAAN model, bukan cuma konektivitas endpoint: POST /chat
         # dengan upstream_model route ini. Model yang tidak dilangganan ->
         # 400/404; kuota habis -> 402/429. GET /models tidak menangkap keduanya.
-        upstream_model = r_info.get("upstream_model", alias)
+        upstream_model = r_info.get("upstream_model", kunci)
         out = cek_model_via_chat(prov, upstream_model)
-        self._kirim_json({"alias": alias, "provider": prov_name,
+        self._kirim_json({"alias": kunci, "provider": prov_name,
                           "model": out["model"], "available": out["available"],
                           "results": out["results"]})
 
@@ -1887,14 +2117,18 @@ class Router(BaseHTTPRequestHandler):
         now    = int(time.time())
         data   = []
         for alias, r in routes.items():
+            prov = cari_provider(config, r.get("provider"))
+            pfx  = prefix_dari(prov)
+            mid  = alias if (not pfx or alias.startswith(pfx + "/")) else f"{pfx}/{alias}"
             entry = {
-                "id":       alias,
+                "id":       mid,
                 "object":   "model",
                 "created":  now,
                 "owned_by": r.get("provider", "mini-router"),
                 "meta": {
                     "upstream_model": r.get("upstream_model"),
                     "provider":       r.get("provider"),
+                    "prefix":         pfx,
                     "label":          r.get("label", alias),
                 }
             }
@@ -1907,8 +2141,13 @@ class Router(BaseHTTPRequestHandler):
 
 def main():
     config = muat_config()
+    berubah = False
     if "model_routes" not in config:
         config["model_routes"] = {}
+        berubah = True
+    if pastikan_prefix(config):
+        berubah = True
+    if berubah:
         simpan_config(config)
     bind = config.get("bind", "127.0.0.1")
     port = int(config.get("port", 20130))

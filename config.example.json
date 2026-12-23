@@ -6,6 +6,7 @@
   "providers": [
     {
       "name": "contoh-provider",
+      "prefix": "cnt",
       "apis": [
         {
           "base_url": "https://api.contoh.com/v1",
@@ -29,13 +30,13 @@
     }
   ],
   "model_routes": {
-    "contoh-model": {
+    "cnt/contoh-model": {
       "provider": "contoh-provider",
       "upstream_model": "contoh-model",
       "label": "contoh-model",
       "context_length": 131072
     },
-    "contoh-cepat": {
+    "cnt/contoh-cepat": {
       "provider": "contoh-provider",
       "upstream_model": "contoh-model-mini",
       "label": "contoh-cepat"
@@ -43,9 +44,9 @@
   },
   "planner": {
     "enabled": false,
-    "alias": "contoh-cepat",
-    "planner": "contoh-model",
-    "worker": "contoh-cepat",
+    "alias": "auto",
+    "planner": "cnt/contoh-model",
+    "worker": "cnt/contoh-cepat",
     "max_calls": 2
   }
 }
