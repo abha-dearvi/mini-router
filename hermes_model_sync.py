@@ -83,10 +83,23 @@ def ambil_model_router():
 def cari_blok(lines):
     """(dash_indent, start, end, models_idx) untuk entri mini_router, atau None."""
     start = None
+    # Layout baru: pemetaan `providers:` -> `  mini_router:` (indent 2, di bawah `providers:` tingkat atas)
+    dalam_providers = False
     for i, line in enumerate(lines):
-        if re.match(r'^\s*-\s+name:\s*["\']?mini_router["\']?\s*(#.*)?$', line):
+        if re.match(r'^providers:\s*(#.*)?$', line):
+            dalam_providers = True
+            continue
+        if dalam_providers and line.strip() and not line.startswith((" ", "\t", "#")):
+            dalam_providers = False
+        if dalam_providers and re.match(r'^  ["\']?mini_router["\']?:\s*(#.*)?$', line):
             start = i
             break
+    # Layout lama: daftar `custom_providers:` -> `- name: mini_router`
+    if start is None:
+        for i, line in enumerate(lines):
+            if re.match(r'^\s*-\s+name:\s*["\']?mini_router["\']?\s*(#.*)?$', line):
+                start = i
+                break
     if start is None:
         for i, line in enumerate(lines):
             if re.match(r'^\s*-\s+', line) and BASE_URL_HINT in line:
@@ -143,7 +156,22 @@ def entri_baru(kunci, ctx, indent):
 # Satu siklus sync
 # ---------------------------------------------------------------------------
 
+def blok_dari(cfg, idx):
+    """Entri provider dari cfg: idx str = kunci di `providers:`, int = indeks di `custom_providers:`."""
+    if isinstance(idx, str):
+        return cfg["providers"][idx]
+    return cfg["custom_providers"][idx]
+
+
 def ambil_blok_provider(cfg):
+    prov = cfg.get("providers")
+    if isinstance(prov, dict):
+        e = prov.get(PROVIDER_NAME)
+        if isinstance(e, dict):
+            return PROVIDER_NAME, e
+        for k, e in prov.items():
+            if isinstance(e, dict) and BASE_URL_HINT in str(e.get("api") or e.get("base_url") or ""):
+                return k, e
     for i, entry in enumerate(cfg.get("custom_providers") or []):
         if isinstance(entry, dict) and (
                 entry.get("name") == PROVIDER_NAME or BASE_URL_HINT in str(entry.get("base_url", ""))):
@@ -161,7 +189,7 @@ def sinkron_sekali():
         cfg_lama = yaml.safe_load(teks_lama)
         idx, entry = ambil_blok_provider(cfg_lama if isinstance(cfg_lama, dict) else {})
         if idx is None:
-            log(f"SKIP: blok custom_providers '{PROVIDER_NAME}' tidak ditemukan di {CONFIG_PATH}")
+            log(f"SKIP: blok providers/custom_providers '{PROVIDER_NAME}' tidak ditemukan di {CONFIG_PATH}")
             return 0
 
         models_lama = entry.get("models") if isinstance(entry.get("models"), dict) else {}
@@ -203,7 +231,7 @@ def sinkron_sekali():
             entry2["models"] = copy.deepcopy(entry.get("models"))
             if cfg_probe != cfg_lama:
                 raise ValueError("edit mengubah bagian lain config, bukan hanya models mini_router")
-            models_baru = cfg_baru["custom_providers"][idx].get("models") or {}
+            models_baru = blok_dari(cfg_baru, idx).get("models") or {}
             kurang = [k for k, _ in missing if k not in models_baru]
             if kurang:
                 raise ValueError(f"model belum masuk setelah edit: {kurang}")

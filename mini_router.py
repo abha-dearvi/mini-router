@@ -427,6 +427,58 @@ def cuma_janji(data):
         return False
 
 
+def respons_200_palsu(data):
+    """Kalau 200 OK tapi body JSON-nya error tanpa 'choices' -> (status_pura2, pesan); selain itu None."""
+    try:
+        j = json.loads(data)
+    except Exception:
+        return None
+    if not isinstance(j, dict) or "choices" in j or "error" not in j:
+        return None
+    err = j.get("error")
+    teks = str(err.get("message", err) if isinstance(err, dict) else err)[:400]
+    mentah = json.dumps(j, ensure_ascii=False)[:2000]
+    kode = 503 if "all_providers_failed" in mentah else 502
+    return kode, teks
+
+
+def jawaban_kosong(data):
+    """True kalau 200 OK, berhenti normal (finish_reason=stop), tanpa tool-call, tapi isinya
+    kosong atau cuma "." (agnes kadang begini). Truncation (length) dan tool-call TIDAK dihitung."""
+    try:
+        txt = data.decode("utf-8", "replace") if isinstance(data, (bytes, bytearray)) else str(data)
+        konten, ada_tool, selesai = [], False, False
+        if txt.lstrip().startswith("data:"):
+            for baris in txt.splitlines():
+                if not baris.startswith("data:"):
+                    continue
+                isi = baris[5:].strip()
+                if not isi or isi == "[DONE]":
+                    continue
+                j = json.loads(isi)
+                for ch in j.get("choices") or []:
+                    d = ch.get("delta") or ch.get("message") or {}
+                    if d.get("tool_calls") or d.get("function_call"):
+                        ada_tool = True
+                    c = d.get("content")
+                    if isinstance(c, str):
+                        konten.append(c)
+                    if ch.get("finish_reason") == "stop":
+                        selesai = True
+        else:
+            j = json.loads(txt)
+            ch = (j.get("choices") or [None])[0]
+            if not ch:
+                return False
+            m = ch.get("message") or {}
+            ada_tool = bool(m.get("tool_calls") or m.get("function_call"))
+            konten = [_teks(m.get("content"))]
+            selesai = ch.get("finish_reason") == "stop"
+        return (not ada_tool) and selesai and "".join(konten).strip() in ("", ".")
+    except Exception:
+        return False
+
+
 # ---------------------------------------------------------------------------
 # Upstream fetch: import models dari provider
 # ---------------------------------------------------------------------------
@@ -1506,10 +1558,17 @@ class Router(BaseHTTPRequestHandler):
 
         pemakaian = ekstrak_usage(body_resp)
         if pemakaian:
-            catat_usage(dict(pemakaian, ts=time.time(),
-                             model=model_diminta, upstream_model=upstream_model,
-                             jawab=served, provider=nama_provider,
-                             stream=bool(body_parsed.get("stream"))))
+            _rec = dict(pemakaian, ts=time.time(),
+                        model=model_diminta, upstream_model=upstream_model,
+                        jawab=served, provider=nama_provider,
+                        stream=bool(body_parsed.get("stream")))
+            _sisa = getattr(self, "_plan_sisa", None)
+            if _sisa not in (None, ""):
+                try:
+                    _rec["kenari_plan_remaining"] = float(_sisa)
+                except ValueError:
+                    pass
+            catat_usage(_rec)
 
         # Wasit: minta ulang sekali dengan request yang sama. Gagal -> pakai jawaban pertama.
         wasit = None
@@ -1616,6 +1675,7 @@ class Router(BaseHTTPRequestHandler):
         conn.request(method, path_up, body=body, headers=headers)
         resp = conn.getresponse()
         data = resp.read()
+        self._plan_sisa = resp.getheader("x-kenari-plan-remaining")
         conn.close()
 
         served = None
@@ -1634,6 +1694,17 @@ class Router(BaseHTTPRequestHandler):
             galat = RuntimeError(f"HTTP {resp.status} dari {api['base_url']} | {detail}")
             galat.status = resp.status
             raise galat
+
+        if resp.status == 200 and path.split("?")[0].endswith("/chat/completions"):
+            palsu = respons_200_palsu(data)
+            if palsu:
+                galat = RuntimeError(f"200 palsu dari {api['base_url']} | {palsu[1]}")
+                galat.status = palsu[0]
+                raise galat
+            if jawaban_kosong(data):
+                galat = RuntimeError(f"jawaban_kosong dari {api['base_url']} | 200 OK tapi isi kosong atau cuma titik")
+                galat.status = 502
+                raise galat
 
         return resp.status, data, served
 
